@@ -340,6 +340,7 @@ class _DriveRestoreListSheetState extends State<_DriveRestoreListSheet> {
                           if (item.transactionCount > 0)
                             '${item.transactionCount} tx',
                           if (item.receiptCount > 0) '${item.receiptCount} foto',
+                          if (item.recapCount > 0) '${item.recapCount} rekap',
                         ];
 
                         return ListTile(

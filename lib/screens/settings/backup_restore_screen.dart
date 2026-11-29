@@ -52,10 +52,12 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
       );
 
       if (mounted) {
+        final recapNote =
+            pkg.recapCount > 0 ? ', ${pkg.recapCount} rekap PDF' : '';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Backup dibuat (${pkg.transactionCount} transaksi, ${pkg.receiptCount} foto struk)',
+              'Backup dibuat (${pkg.transactionCount} transaksi, ${pkg.receiptCount} foto struk$recapNote)',
             ),
           ),
         );
@@ -92,10 +94,13 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
         final photoInfo = backup.includeReceipts
             ? ', ${res.newReceiptsUploaded} foto baru diunggah (${res.totalReceiptsSynced} tersinkron)'
             : '';
+        final recapInfo = res.totalRecapsSynced > 0
+            ? ', ${res.newRecapsUploaded} rekap PDF baru (${res.totalRecapsSynced} tersinkron)'
+            : '';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Berhasil backup DB (${_formatBytes(res.file.sizeBytes)}$photoInfo)',
+              'Berhasil backup DB (${_formatBytes(res.file.sizeBytes)}$photoInfo$recapInfo)',
             ),
             backgroundColor: AppColors.income,
           ),

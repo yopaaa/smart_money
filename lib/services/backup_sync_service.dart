@@ -10,6 +10,7 @@ import 'package:sqflite/sqflite.dart';
 import 'package:workmanager/workmanager.dart';
 import 'database_helper.dart';
 import 'google_drive_service.dart';
+import 'monthly_recap_service.dart';
 
 enum BackupSchedule {
   off('off', 'Mati (Manual)', Duration.zero),
@@ -36,12 +37,14 @@ class BackupPackageResult {
   final int accountCount;
   final int transactionCount;
   final int receiptCount;
+  final int recapCount;
 
   const BackupPackageResult({
     required this.bytes,
     required this.accountCount,
     required this.transactionCount,
     required this.receiptCount,
+    this.recapCount = 0,
   });
 }
 
@@ -49,11 +52,15 @@ class DriveSyncResult {
   final DriveBackupFile file;
   final int newReceiptsUploaded;
   final int totalReceiptsSynced;
+  final int newRecapsUploaded;
+  final int totalRecapsSynced;
 
   const DriveSyncResult({
     required this.file,
     required this.newReceiptsUploaded,
     required this.totalReceiptsSynced,
+    this.newRecapsUploaded = 0,
+    this.totalRecapsSynced = 0,
   });
 }
 
@@ -225,8 +232,8 @@ class BackupSyncService {
     }
   }
 
-  /// Packs SQLite DB + metadata.json (plus optional embedded receipt photos
-  /// for portable local .smbak sharing).
+  /// Packs SQLite DB + metadata.json (plus optional embedded receipt photos and
+  /// monthly PDF recaps for portable local .smbak sharing).
   Future<BackupPackageResult> createBackupPackage({
     bool includeReceipts = true,
     bool embedReceiptsInZip = true,
@@ -273,6 +280,24 @@ class BackupSyncService {
       }
     }
 
+    int recapCount = 0;
+    List<File> recapFiles = const [];
+    try {
+      recapFiles = await MonthlyRecapService.instance.getLocalRecapFiles();
+    } catch (_) {}
+
+    for (final recapFile in recapFiles) {
+      final fileName = p.basename(recapFile.path);
+      if (fileName.isEmpty) continue;
+      if (embedReceiptsInZip) {
+        final pdfBytes = await recapFile.readAsBytes();
+        archive.addFile(
+          ArchiveFile('recaps/$fileName', pdfBytes.length, pdfBytes),
+        );
+      }
+      recapCount++;
+    }
+
     final metadataJson = utf8.encode(
       jsonEncode({
         'formatVersion': 2,
@@ -280,6 +305,7 @@ class BackupSyncService {
         'accountCount': accounts.length,
         'transactionCount': transactions.length,
         'receiptCount': receiptCount,
+        'recapCount': recapCount,
         'includeReceipts': includeReceipts,
         'incrementalReceipts': !embedReceiptsInZip,
       }),
@@ -294,6 +320,7 @@ class BackupSyncService {
       accountCount: accounts.length,
       transactionCount: transactions.length,
       receiptCount: receiptCount,
+      recapCount: recapCount,
     );
   }
 
@@ -328,6 +355,7 @@ class BackupSyncService {
     final archive = ZipDecoder().decodeBytes(bytes);
     ArchiveFile? dbEntry;
     final receiptEntries = <ArchiveFile>[];
+    final recapEntries = <ArchiveFile>[];
 
     for (final file in archive) {
       if (!file.isFile) continue;
@@ -336,6 +364,8 @@ class BackupSyncService {
         dbEntry = file;
       } else if (file.name.startsWith('receipts/')) {
         receiptEntries.add(file);
+      } else if (file.name.startsWith('recaps/')) {
+        recapEntries.add(file);
       }
     }
 
@@ -385,6 +415,21 @@ class BackupSyncService {
       await batch.commit(noResult: true);
     } else {
       await DatabaseHelper.instance.database;
+    }
+
+    // Restore monthly recap PDFs and reconcile stored metadata paths
+    if (recapEntries.isNotEmpty) {
+      final recapsDir = await MonthlyRecapService.instance.getRecapsDirectory();
+      for (final entry in recapEntries) {
+        final baseName = p.basename(entry.name);
+        if (baseName.isEmpty) continue;
+        final targetPdf = File(p.join(recapsDir.path, baseName));
+        await targetPdf.writeAsBytes(
+          entry.content as List<int>,
+          flush: true,
+        );
+      }
+      await MonthlyRecapService.instance.listRecaps();
     }
   }
 
@@ -439,12 +484,72 @@ class BackupSyncService {
     }
   }
 
+  /// Shared incremental upload loop for both receipt images and monthly PDF recaps.
+  Future<int> _uploadMissingFilesIncrementally({
+    required Map<String, File> localFilesByName,
+    required Map<String, String> remoteSyncedByName,
+    required String kind,
+    required String namePropertyKey,
+    required String filePrefix,
+    required String Function(String fileName) mimeTypeFor,
+    required String itemLabel,
+    required bool interactive,
+    required double startProgress,
+    required double endProgress,
+    void Function(BackupProgress progress)? onProgress,
+  }) async {
+    final missingNames = findMissingReceiptNames(
+      localReceiptPaths: localFilesByName.keys,
+      remoteSyncedReceipts: remoteSyncedByName,
+    );
+
+    if (missingNames.isEmpty) return 0;
+
+    final span = (endProgress - startProgress).clamp(0.01, 1.0);
+    final totalMissing = missingNames.length;
+    int uploadedCount = 0;
+
+    for (int i = 0; i < totalMissing; i++) {
+      final baseName = missingNames[i];
+      final file = localFilesByName[baseName];
+      if (file == null) continue;
+
+      final sliceStart = startProgress + span * (i / totalMissing);
+      final sliceEnd = startProgress + span * ((i + 1) / totalMissing);
+      final label = 'Mengunggah $itemLabel ${i + 1}/$totalMissing...';
+
+      onProgress?.call(BackupProgress(progress: sliceStart, statusText: label));
+      final bytes = await file.readAsBytes();
+      await GoogleDriveService.instance.uploadBackupBytes(
+        bytes: bytes,
+        fileName: '$filePrefix$baseName',
+        mimeType: mimeTypeFor(baseName),
+        pruneOldSnapshots: false,
+        interactive: interactive,
+        appProperties: {
+          'kind': kind,
+          namePropertyKey: baseName,
+        },
+        onSendProgress: (sent, total) {
+          final ratio = total > 0 ? sent / total : 1.0;
+          final current = sliceStart + (sliceEnd - sliceStart) * ratio;
+          onProgress?.call(
+            BackupProgress(progress: current, statusText: label),
+          );
+        },
+      );
+      uploadedCount++;
+    }
+
+    return uploadedCount;
+  }
+
   /// Incrementally uploads only NEW receipt photos that do not exist in Drive yet.
   Future<({int newUploaded, int totalLocal})> syncReceiptsIncrementally({
     required bool interactive,
     void Function(BackupProgress progress)? onProgress,
     double startProgress = 0.05,
-    double endProgress = 0.85,
+    double endProgress = 0.72,
   }) async {
     onProgress?.call(
       BackupProgress(
@@ -473,56 +578,67 @@ class BackupSyncService {
 
     final remoteReceipts = await GoogleDriveService.instance
         .listSyncedReceipts(interactive: interactive);
-    final missingNames = findMissingReceiptNames(
-      localReceiptPaths: localFilesByName.keys,
-      remoteSyncedReceipts: remoteReceipts,
+    final uploadedCount = await _uploadMissingFilesIncrementally(
+      localFilesByName: localFilesByName,
+      remoteSyncedByName: remoteReceipts,
+      kind: 'receipt',
+      namePropertyKey: 'receiptName',
+      filePrefix: 'receipt_sync_',
+      mimeTypeFor: _imageMimeType,
+      itemLabel: 'foto',
+      interactive: interactive,
+      startProgress: startProgress,
+      endProgress: endProgress,
+      onProgress: onProgress,
     );
-
-    if (missingNames.isEmpty) {
-      return (newUploaded: 0, totalLocal: localFilesByName.length);
-    }
-
-    final span = (endProgress - startProgress).clamp(0.01, 1.0);
-    final totalMissing = missingNames.length;
-    int uploadedCount = 0;
-
-    for (int i = 0; i < totalMissing; i++) {
-      final baseName = missingNames[i];
-      final file = localFilesByName[baseName];
-      if (file == null) continue;
-
-      final sliceStart = startProgress + span * (i / totalMissing);
-      final sliceEnd = startProgress + span * ((i + 1) / totalMissing);
-      final label = 'Mengunggah foto ${i + 1}/$totalMissing...';
-
-      onProgress?.call(BackupProgress(progress: sliceStart, statusText: label));
-      final imgBytes = await file.readAsBytes();
-      await GoogleDriveService.instance.uploadBackupBytes(
-        bytes: imgBytes,
-        fileName: 'receipt_sync_$baseName',
-        mimeType: _imageMimeType(baseName),
-        pruneOldSnapshots: false,
-        interactive: interactive,
-        appProperties: {
-          'kind': 'receipt',
-          'receiptName': baseName,
-        },
-        onSendProgress: (sent, total) {
-          final ratio = total > 0 ? sent / total : 1.0;
-          final current = sliceStart + (sliceEnd - sliceStart) * ratio;
-          onProgress?.call(
-            BackupProgress(progress: current, statusText: label),
-          );
-        },
-      );
-      uploadedCount++;
-    }
 
     return (newUploaded: uploadedCount, totalLocal: localFilesByName.length);
   }
 
-  /// Syncs only new receipt photos incrementally, then uploads a lightweight
-  /// DB snapshot to Google Drive appDataFolder.
+  /// Incrementally uploads only NEW monthly PDF recaps that do not exist in Drive yet.
+  Future<({int newUploaded, int totalLocal})> syncRecapsIncrementally({
+    required bool interactive,
+    void Function(BackupProgress progress)? onProgress,
+    double startProgress = 0.73,
+    double endProgress = 0.84,
+  }) async {
+    final recapFiles = await MonthlyRecapService.instance.getLocalRecapFiles();
+    if (recapFiles.isEmpty) {
+      return (newUploaded: 0, totalLocal: 0);
+    }
+
+    onProgress?.call(
+      BackupProgress(
+        progress: startProgress,
+        statusText: 'Memeriksa daftar rekap PDF di Drive...',
+      ),
+    );
+
+    final localFilesByName = {
+      for (final f in recapFiles) p.basename(f.path): f,
+    };
+    final remoteRecaps = await GoogleDriveService.instance
+        .listSyncedRecaps(interactive: interactive);
+
+    final uploadedCount = await _uploadMissingFilesIncrementally(
+      localFilesByName: localFilesByName,
+      remoteSyncedByName: remoteRecaps,
+      kind: 'recap',
+      namePropertyKey: 'recapName',
+      filePrefix: 'recap_sync_',
+      mimeTypeFor: (_) => 'application/pdf',
+      itemLabel: 'rekap PDF',
+      interactive: interactive,
+      startProgress: startProgress,
+      endProgress: endProgress,
+      onProgress: onProgress,
+    );
+
+    return (newUploaded: uploadedCount, totalLocal: localFilesByName.length);
+  }
+
+  /// Syncs only new receipt photos & monthly PDF recaps incrementally, then
+  /// uploads a lightweight DB snapshot to Google Drive appDataFolder.
   Future<DriveSyncResult> backupToGoogleDrive({
     bool includeReceipts = true,
     bool interactive = true,
@@ -530,6 +646,8 @@ class BackupSyncService {
   }) async {
     int newReceiptsUploaded = 0;
     int totalReceiptsSynced = 0;
+    int newRecapsUploaded = 0;
+    int totalRecapsSynced = 0;
 
     onProgress?.call(
       const BackupProgress(
@@ -543,15 +661,25 @@ class BackupSyncService {
         interactive: interactive,
         onProgress: onProgress,
         startProgress: 0.05,
-        endProgress: 0.80,
+        endProgress: 0.72,
       );
       newReceiptsUploaded = syncRes.newUploaded;
       totalReceiptsSynced = syncRes.totalLocal;
     }
 
-    final dbPhaseStart = includeReceipts
-        ? (newReceiptsUploaded > 0 ? 0.82 : 0.55)
-        : 0.25;
+    final recapRes = await syncRecapsIncrementally(
+      interactive: interactive,
+      onProgress: onProgress,
+      startProgress: includeReceipts ? 0.73 : 0.15,
+      endProgress: 0.84,
+    );
+    newRecapsUploaded = recapRes.newUploaded;
+    totalRecapsSynced = recapRes.totalLocal;
+
+    final dbPhaseStart = (includeReceipts && newReceiptsUploaded > 0) ||
+            newRecapsUploaded > 0
+        ? 0.85
+        : (includeReceipts ? 0.60 : 0.30);
     onProgress?.call(
       BackupProgress(
         progress: dbPhaseStart,
@@ -559,7 +687,7 @@ class BackupSyncService {
       ),
     );
 
-    // Only package DB + metadata for Drive (photos are already synced separately!)
+    // Only package DB + metadata for Drive (photos & PDFs are synced separately!)
     final package = await createBackupPackage(
       includeReceipts: includeReceipts,
       embedReceiptsInZip: false,
@@ -586,7 +714,9 @@ class BackupSyncService {
         'accountCount': package.accountCount.toString(),
         'transactionCount': package.transactionCount.toString(),
         'receiptCount': package.receiptCount.toString(),
+        'recapCount': package.recapCount.toString(),
         'newReceiptsUploaded': newReceiptsUploaded.toString(),
+        'newRecapsUploaded': newRecapsUploaded.toString(),
       },
       onSendProgress: (sent, total) {
         final ratio = total > 0 ? sent / total : 1.0;
@@ -624,6 +754,8 @@ class BackupSyncService {
       file: uploaded,
       newReceiptsUploaded: newReceiptsUploaded,
       totalReceiptsSynced: totalReceiptsSynced,
+      newRecapsUploaded: newRecapsUploaded,
+      totalRecapsSynced: totalRecapsSynced,
     );
   }
 
@@ -739,103 +871,191 @@ class BackupSyncService {
       appDirPath: appDir.path,
     );
 
-    if (partitioned.alreadyLocal.isEmpty && partitioned.toDownload.isEmpty) {
-      onProgress?.call(
-        const BackupProgress(
-          progress: 0.96,
-          statusText: 'Menyelesaikan pemulihan...',
-        ),
-      );
+    if (partitioned.alreadyLocal.isNotEmpty || partitioned.toDownload.isNotEmpty) {
+      final db = await DatabaseHelper.instance.database;
+      final batch = db.batch();
+      bool hasPathUpdates = false;
+
+      for (final entry in partitioned.alreadyLocal.values) {
+        for (final txId in entry.txIds) {
+          batch.update(
+            DatabaseHelper.transactionTableName,
+            {'img': entry.targetPath},
+            where: 'id = ?',
+            whereArgs: [txId],
+          );
+          hasPathUpdates = true;
+        }
+      }
+
+      try {
+        if (partitioned.toDownload.isNotEmpty) {
+          final remoteReceipts = await GoogleDriveService.instance
+              .listSyncedReceipts(interactive: interactive);
+
+          const receiptsStart = 0.36;
+          const receiptsEnd = 0.80;
+          const receiptsSpan = receiptsEnd - receiptsStart;
+          final entries = partitioned.toDownload.entries.toList();
+          final totalReceipts = entries.length;
+
+          for (int i = 0; i < totalReceipts; i++) {
+            final entry = entries[i];
+            final baseName = entry.key;
+            final localTarget = File(entry.value.targetPath);
+
+            final sliceStart =
+                receiptsStart + receiptsSpan * (i / totalReceipts);
+            final sliceEnd =
+                receiptsStart + receiptsSpan * ((i + 1) / totalReceipts);
+            final label = 'Mengunduh foto struk ${i + 1}/$totalReceipts...';
+
+            onProgress?.call(
+              BackupProgress(progress: sliceStart, statusText: label),
+            );
+
+            final remoteFileId = remoteReceipts[baseName];
+            if (remoteFileId == null) continue;
+            try {
+              final imgBytes = await GoogleDriveService.instance.downloadBackup(
+                remoteFileId,
+                interactive: interactive,
+                onReceiveProgress: (received, total) {
+                  final ratio =
+                      total > 0 ? (received / total).clamp(0.0, 1.0) : 0.5;
+                  final current =
+                      sliceStart + (sliceEnd - sliceStart) * ratio;
+                  onProgress?.call(
+                    BackupProgress(progress: current, statusText: label),
+                  );
+                },
+              );
+              if (imgBytes.isEmpty) continue;
+              await localTarget.writeAsBytes(imgBytes, flush: true);
+            } catch (e) {
+              debugPrint('Failed downloading synced receipt $baseName: $e');
+              continue;
+            }
+
+            for (final txId in entry.value.txIds) {
+              batch.update(
+                DatabaseHelper.transactionTableName,
+                {'img': localTarget.path},
+                where: 'id = ?',
+                whereArgs: [txId],
+              );
+              hasPathUpdates = true;
+            }
+          }
+        }
+      } finally {
+        if (hasPathUpdates) {
+          onProgress?.call(
+            const BackupProgress(
+              progress: 0.81,
+              statusText: 'Memperbarui referensi foto...',
+            ),
+          );
+          await batch.commit(noResult: true);
+        }
+      }
+    }
+
+    await _restoreMissingRecapsFromDrive(
+      interactive: interactive,
+      onProgress: onProgress,
+      startProgress: 0.82,
+      endProgress: 0.94,
+    );
+
+    onProgress?.call(
+      const BackupProgress(
+        progress: 0.95,
+        statusText: 'Menyelesaikan pemulihan...',
+      ),
+    );
+  }
+
+  /// Incrementally downloads any monthly PDF recaps from Google Drive that do
+  /// not yet exist in local `monthly_recaps/` storage, then reconciles metadata.
+  Future<void> _restoreMissingRecapsFromDrive({
+    required bool interactive,
+    void Function(BackupProgress progress)? onProgress,
+    double startProgress = 0.82,
+    double endProgress = 0.94,
+  }) async {
+    onProgress?.call(
+      BackupProgress(
+        progress: startProgress,
+        statusText: 'Memeriksa file rekap keuangan di Drive...',
+      ),
+    );
+
+    Map<String, String> remoteRecaps;
+    try {
+      remoteRecaps = await GoogleDriveService.instance
+          .listSyncedRecaps(interactive: interactive);
+    } catch (e) {
+      debugPrint('Failed listing synced recaps from Drive: $e');
+      await MonthlyRecapService.instance.listRecaps();
       return;
     }
 
-    final db = await DatabaseHelper.instance.database;
-    final batch = db.batch();
-    bool hasPathUpdates = false;
+    if (remoteRecaps.isEmpty) {
+      await MonthlyRecapService.instance.listRecaps();
+      return;
+    }
 
-    for (final entry in partitioned.alreadyLocal.values) {
-      for (final txId in entry.txIds) {
-        batch.update(
-          DatabaseHelper.transactionTableName,
-          {'img': entry.targetPath},
-          where: 'id = ?',
-          whereArgs: [txId],
-        );
-        hasPathUpdates = true;
+    final recapsDir = await MonthlyRecapService.instance.getRecapsDirectory();
+    final missingEntries = <MapEntry<String, String>>[];
+    for (final entry in remoteRecaps.entries) {
+      final localFile = File(p.join(recapsDir.path, entry.key));
+      if (!await localFile.exists() || await localFile.length() == 0) {
+        missingEntries.add(entry);
       }
     }
 
-    try {
-      if (partitioned.toDownload.isNotEmpty) {
-        final remoteReceipts = await GoogleDriveService.instance
-            .listSyncedReceipts(interactive: interactive);
+    if (missingEntries.isNotEmpty) {
+      final span = (endProgress - startProgress).clamp(0.01, 1.0);
+      final total = missingEntries.length;
+      for (int i = 0; i < total; i++) {
+        final entry = missingEntries[i];
+        final fileName = entry.key;
+        final fileId = entry.value;
+        final localTarget = File(p.join(recapsDir.path, fileName));
 
-        const receiptsStart = 0.36;
-        const receiptsEnd = 0.92;
-        const receiptsSpan = receiptsEnd - receiptsStart;
-        final entries = partitioned.toDownload.entries.toList();
-        final totalReceipts = entries.length;
+        final sliceStart = startProgress + span * (i / total);
+        final sliceEnd = startProgress + span * ((i + 1) / total);
+        final label = 'Mengunduh rekap keuangan ${i + 1}/$total...';
 
-        for (int i = 0; i < totalReceipts; i++) {
-          final entry = entries[i];
-          final baseName = entry.key;
-          final localTarget = File(entry.value.targetPath);
+        onProgress?.call(
+          BackupProgress(progress: sliceStart, statusText: label),
+        );
 
-          final sliceStart =
-              receiptsStart + receiptsSpan * (i / totalReceipts);
-          final sliceEnd =
-              receiptsStart + receiptsSpan * ((i + 1) / totalReceipts);
-          final label = 'Mengunduh foto struk ${i + 1}/$totalReceipts...';
-
-          onProgress?.call(
-            BackupProgress(progress: sliceStart, statusText: label),
+        try {
+          final pdfBytes = await GoogleDriveService.instance.downloadBackup(
+            fileId,
+            interactive: interactive,
+            onReceiveProgress: (received, totalBytes) {
+              final ratio = totalBytes > 0
+                  ? (received / totalBytes).clamp(0.0, 1.0)
+                  : 0.5;
+              final current = sliceStart + (sliceEnd - sliceStart) * ratio;
+              onProgress?.call(
+                BackupProgress(progress: current, statusText: label),
+              );
+            },
           );
-
-          final remoteFileId = remoteReceipts[baseName];
-          if (remoteFileId == null) continue;
-          try {
-            final imgBytes = await GoogleDriveService.instance.downloadBackup(
-              remoteFileId,
-              interactive: interactive,
-              onReceiveProgress: (received, total) {
-                final ratio =
-                    total > 0 ? (received / total).clamp(0.0, 1.0) : 0.5;
-                final current =
-                    sliceStart + (sliceEnd - sliceStart) * ratio;
-                onProgress?.call(
-                  BackupProgress(progress: current, statusText: label),
-                );
-              },
-            );
-            if (imgBytes.isEmpty) continue;
-            await localTarget.writeAsBytes(imgBytes, flush: true);
-          } catch (e) {
-            debugPrint('Failed downloading synced receipt $baseName: $e');
-            continue;
+          if (pdfBytes.isNotEmpty) {
+            await localTarget.writeAsBytes(pdfBytes, flush: true);
           }
-
-          for (final txId in entry.value.txIds) {
-            batch.update(
-              DatabaseHelper.transactionTableName,
-              {'img': localTarget.path},
-              where: 'id = ?',
-              whereArgs: [txId],
-            );
-            hasPathUpdates = true;
-          }
+        } catch (e) {
+          debugPrint('Failed downloading synced recap $fileName: $e');
         }
       }
-    } finally {
-      if (hasPathUpdates) {
-        onProgress?.call(
-          const BackupProgress(
-            progress: 0.94,
-            statusText: 'Memperbarui referensi foto...',
-          ),
-        );
-        await batch.commit(noResult: true);
-      }
     }
+
+    await MonthlyRecapService.instance.listRecaps();
   }
 
   /// Returns true when a scheduled backup interval has elapsed since the last
@@ -885,6 +1105,8 @@ class BackupSyncService {
 
   /// Executed by Android WorkManager in a background isolate.
   Future<void> performBackgroundSyncTask() async {
+    await MonthlyRecapService.instance.autoGenerateDueRecapsIfEnabled();
+
     final profile = await GoogleDriveService.instance.trySilentSignIn();
     if (profile == null) return;
 

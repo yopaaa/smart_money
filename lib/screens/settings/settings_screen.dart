@@ -14,6 +14,7 @@ import 'category_management_screen.dart';
 import 'currency_setting_screen.dart';
 import 'deleted_history_screen.dart';
 import 'file_export_screen.dart';
+import 'financial_recaps_screen.dart';
 import 'gemini_api_key_dialog.dart';
 import 'image_sync_screen.dart';
 import 'notification_settings_screen.dart';
@@ -336,6 +337,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           Navigator.push(
                             context,
                             MaterialPageRoute(builder: (_) => const FileExportScreen()),
+                          );
+                        },
+                      ),
+                      Divider(height: 1, color: dividerColor),
+                      _buildNavigationItem(
+                        title: 'Rekap Keuangan',
+                        subtitle: 'Laporan PDF otomatis akhir bulan & tersimpan',
+                        titleColor: itemTitleColor,
+                        subtitleColor: subtitleColor,
+                        onTap: () {
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const FinancialRecapsScreen(),
+                            ),
                           );
                         },
                       ),

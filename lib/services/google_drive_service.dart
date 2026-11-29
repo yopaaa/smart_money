@@ -47,6 +47,7 @@ class DriveBackupFile {
   final int accountCount;
   final int transactionCount;
   final int receiptCount;
+  final int recapCount;
   final int newReceiptsUploaded;
 
   const DriveBackupFile({
@@ -59,6 +60,7 @@ class DriveBackupFile {
     this.accountCount = 0,
     this.transactionCount = 0,
     this.receiptCount = 0,
+    this.recapCount = 0,
     this.newReceiptsUploaded = 0,
   });
 
@@ -83,6 +85,8 @@ class DriveBackupFile {
           int.tryParse(props['transactionCount']?.toString() ?? '') ?? 0,
       receiptCount:
           int.tryParse(props['receiptCount']?.toString() ?? '') ?? 0,
+      recapCount:
+          int.tryParse(props['recapCount']?.toString() ?? '') ?? 0,
       newReceiptsUploaded:
           int.tryParse(props['newReceiptsUploaded']?.toString() ?? '') ?? 0,
     );
@@ -505,6 +509,36 @@ class GoogleDriveService {
   /// currently synced in `appDataFolder`.
   Future<Map<String, String>> listSyncedReceipts({
     bool interactive = false,
+  }) {
+    return _listSyncedFilesByKind(
+      kind: 'receipt',
+      namePropertyKey: 'receiptName',
+      filePrefix: 'receipt_sync_',
+      errorContext: 'daftar foto tersinkron',
+      interactive: interactive,
+    );
+  }
+
+  /// Returns a map of `recapFileName -> driveFileId` for all monthly PDF
+  /// recaps currently synced in `appDataFolder`.
+  Future<Map<String, String>> listSyncedRecaps({
+    bool interactive = false,
+  }) {
+    return _listSyncedFilesByKind(
+      kind: 'recap',
+      namePropertyKey: 'recapName',
+      filePrefix: 'recap_sync_',
+      errorContext: 'daftar file rekap tersinkron',
+      interactive: interactive,
+    );
+  }
+
+  Future<Map<String, String>> _listSyncedFilesByKind({
+    required String kind,
+    required String namePropertyKey,
+    required String filePrefix,
+    required String errorContext,
+    bool interactive = false,
   }) async {
     final token = await _getAccessToken(interactive: interactive);
     final Map<String, String> synced = {};
@@ -513,7 +547,7 @@ class GoogleDriveService {
     do {
       final params = <String, String>{
         'spaces': 'appDataFolder',
-        'q': "appProperties has { key='kind' and value='receipt' }",
+        'q': "appProperties has { key='kind' and value='$kind' }",
         'fields': 'nextPageToken,files(id,name,appProperties)',
         'pageSize': '1000',
         'pageToken': ?pageToken,
@@ -525,7 +559,7 @@ class GoogleDriveService {
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw GoogleDriveException(
-          'Gagal membaca daftar foto tersinkron (${response.statusCode}): ${_extractDriveError(response.body)}',
+          'Gagal membaca $errorContext (${response.statusCode}): ${_extractDriveError(response.body)}',
           statusCode: response.statusCode,
         );
       }
@@ -538,10 +572,10 @@ class GoogleDriveService {
         final props = f['appProperties'] is Map
             ? Map<String, dynamic>.from(f['appProperties'] as Map)
             : const <String, dynamic>{};
-        final receiptName = props['receiptName']?.toString() ?? '';
+        final propName = props[namePropertyKey]?.toString() ?? '';
         final fallbackName = (f['name']?.toString() ?? '')
-            .replaceFirst(RegExp(r'^receipt_sync_'), '');
-        final key = receiptName.isNotEmpty ? receiptName : fallbackName;
+            .replaceFirst(RegExp('^${RegExp.escape(filePrefix)}'), '');
+        final key = propName.isNotEmpty ? propName : fallbackName;
         if (id.isNotEmpty && key.isNotEmpty) {
           synced[key] = id;
         }
@@ -560,7 +594,8 @@ class GoogleDriveService {
   Future<List<DriveBackupFile>> _listBackupsWithToken(String token) async {
     final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
       'spaces': 'appDataFolder',
-      'q': "not (appProperties has { key='kind' and value='receipt' })",
+      'q':
+          "not (appProperties has { key='kind' and value='receipt' }) and not (appProperties has { key='kind' and value='recap' })",
       'fields':
           'files(id,name,size,createdTime,modifiedTime,appProperties)',
       'orderBy': 'createdTime desc',
@@ -582,7 +617,13 @@ class GoogleDriveService {
     final files = decoded['files'] as List<dynamic>? ?? [];
     return files
         .map((f) => DriveBackupFile.fromJson(Map<String, dynamic>.from(f as Map)))
-        .where((f) => f.kind != 'receipt' && !f.name.startsWith('receipt_sync_'))
+        .where(
+          (f) =>
+              f.kind != 'receipt' &&
+              f.kind != 'recap' &&
+              !f.name.startsWith('receipt_sync_') &&
+              !f.name.startsWith('recap_sync_'),
+        )
         .toList();
   }
 
