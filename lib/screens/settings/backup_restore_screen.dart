@@ -135,6 +135,39 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
     }
   }
 
+  Future<void> _handleGoogleRestoreFromMenu(BackupProvider backup) async {
+    if (backup.isBackingUp || backup.isRestoring) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Proses backup/restore sedang berjalan.'),
+        ),
+      );
+      return;
+    }
+
+    try {
+      if (!backup.isSignedIn) {
+        await backup.signIn();
+      }
+      if (!mounted) return;
+      final txProvider = context.read<TransactionProvider>();
+      await showGoogleDriveRestoreSheet(
+        context: context,
+        backup: backup,
+        txProvider: txProvider,
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$e'),
+            backgroundColor: AppColors.expense,
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _handleReset() async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -183,10 +216,18 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
         actions: [
           PopupMenuButton<String>(
             onSelected: (val) {
+              if (val == 'restore_drive' && backup != null) {
+                _handleGoogleRestoreFromMenu(backup);
+              }
               if (val == 'sync') _handleSyncBalances();
               if (val == 'reset') _handleReset();
             },
             itemBuilder: (context) => [
+              if (backup != null)
+                const PopupMenuItem(
+                  value: 'restore_drive',
+                  child: Text('Restore dari Google Drive'),
+                ),
               const PopupMenuItem(
                 value: 'sync',
                 child: Text('Sinkronkan Saldo Akun'),

@@ -20,6 +20,8 @@ class BackupProvider extends ChangeNotifier {
   bool _isLoadingDriveList = false;
   double _backupProgress = 0.0;
   String _backupStatusMessage = '';
+  double _restoreProgress = 0.0;
+  String _restoreStatusMessage = '';
 
   GoogleAccountProfile? get account => _account;
   bool get isSignedIn => _account != null;
@@ -38,6 +40,8 @@ class BackupProvider extends ChangeNotifier {
   bool get isLoadingDriveList => _isLoadingDriveList;
   double get backupProgress => _backupProgress;
   String get backupStatusMessage => _backupStatusMessage;
+  double get restoreProgress => _restoreProgress;
+  String get restoreStatusMessage => _restoreStatusMessage;
 
   BackupProvider({bool autoLoad = true}) {
     if (autoLoad) {
@@ -132,6 +136,23 @@ class BackupProvider extends ChangeNotifier {
     await BackupSyncService.instance.saveIncludeReceipts(value);
   }
 
+  void Function(BackupProgress progress) _throttledProgressReporter({
+    required String initialStatus,
+    required void Function(double progress, String statusText) onUpdate,
+  }) {
+    int lastPercent = -1;
+    String lastStatus = initialStatus;
+    return (p) {
+      final pct = p.percent;
+      if (pct != lastPercent || p.statusText != lastStatus) {
+        lastPercent = pct;
+        lastStatus = p.statusText;
+        onUpdate(p.progress.clamp(0.0, 1.0), p.statusText);
+        notifyListeners();
+      }
+    };
+  }
+
   Future<DriveSyncResult> backupToDriveNow() async {
     if (_isBackingUp) {
       throw Exception('Proses backup sedang berjalan.');
@@ -141,24 +162,18 @@ class BackupProvider extends ChangeNotifier {
     _backupStatusMessage = 'Menghubungkan ke Google Drive...';
     notifyListeners();
 
-    int lastNotifiedPercent = -1;
-    String lastNotifiedStatus = _backupStatusMessage;
-
     try {
       _account ??= await GoogleDriveService.instance.signInInteractive();
       final result = await BackupSyncService.instance.backupToGoogleDrive(
         includeReceipts: _includeReceipts,
         interactive: true,
-        onProgress: (p) {
-          final pct = p.percent;
-          if (pct != lastNotifiedPercent || p.statusText != lastNotifiedStatus) {
-            lastNotifiedPercent = pct;
-            lastNotifiedStatus = p.statusText;
-            _backupProgress = p.progress.clamp(0.0, 1.0);
-            _backupStatusMessage = p.statusText;
-            notifyListeners();
-          }
-        },
+        onProgress: _throttledProgressReporter(
+          initialStatus: _backupStatusMessage,
+          onUpdate: (progress, statusText) {
+            _backupProgress = progress;
+            _backupStatusMessage = statusText;
+          },
+        ),
       );
       final config = await BackupSyncService.instance.loadConfig();
       _lastBackupAt = config.lastBackupAt ?? DateTime.now();
@@ -196,17 +211,39 @@ class BackupProvider extends ChangeNotifier {
     String fileId,
     TransactionProvider txProvider,
   ) async {
+    if (_isRestoring) {
+      throw Exception('Proses restore sedang berjalan.');
+    }
     _isRestoring = true;
+    _restoreProgress = 0.0;
+    _restoreStatusMessage = 'Menghubungkan ke Google Drive...';
     notifyListeners();
     try {
       await BackupSyncService.instance.restoreFromGoogleDriveSnapshot(
         fileId,
         interactive: true,
+        onProgress: _throttledProgressReporter(
+          initialStatus: _restoreStatusMessage,
+          onUpdate: (progress, statusText) {
+            _restoreProgress = progress;
+            _restoreStatusMessage = statusText;
+          },
+        ),
       );
+      _restoreProgress = 0.96;
+      _restoreStatusMessage = 'Memuat ulang data aplikasi...';
+      notifyListeners();
+
       await txProvider.loadData();
       await loadSettings();
+
+      _restoreProgress = 1.0;
+      _restoreStatusMessage = 'Restore selesai!';
+      notifyListeners();
     } finally {
       _isRestoring = false;
+      _restoreProgress = 0.0;
+      _restoreStatusMessage = '';
       notifyListeners();
     }
   }

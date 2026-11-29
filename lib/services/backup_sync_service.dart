@@ -627,62 +627,137 @@ class BackupSyncService {
     );
   }
 
+  /// Separates transactions missing a valid file at their stored `img` path
+  /// into images already present in [appDirPath] (remap-only, no download)
+  /// vs images genuinely missing locally that need to be downloaded from Drive.
+  @visibleForTesting
+  ({
+    Map<String, ({String targetPath, List<String> txIds})> alreadyLocal,
+    Map<String, ({String targetPath, List<String> txIds})> toDownload,
+  }) partitionReceiptsForRestore({
+    required Iterable<({String id, String? img})> transactions,
+    required String appDirPath,
+  }) {
+    final alreadyLocal =
+        <String, ({String targetPath, List<String> txIds})>{};
+    final toDownload =
+        <String, ({String targetPath, List<String> txIds})>{};
+
+    for (final tx in transactions) {
+      final img = tx.img?.trim() ?? '';
+      if (img.isEmpty) continue;
+      final currentFile = File(img);
+      if (currentFile.existsSync() && currentFile.lengthSync() > 0) {
+        continue;
+      }
+
+      final base = p.basename(img);
+      if (base.isEmpty) continue;
+
+      final targetPath = p.join(appDirPath, base);
+      final targetFile = File(targetPath);
+      if (targetFile.existsSync() && targetFile.lengthSync() > 0) {
+        alreadyLocal
+            .putIfAbsent(
+              base,
+              () => (targetPath: targetPath, txIds: <String>[]),
+            )
+            .txIds
+            .add(tx.id);
+      } else {
+        toDownload
+            .putIfAbsent(
+              base,
+              () => (targetPath: targetPath, txIds: <String>[]),
+            )
+            .txIds
+            .add(tx.id);
+      }
+    }
+
+    return (alreadyLocal: alreadyLocal, toDownload: toDownload);
+  }
+
   /// Downloads a DB snapshot from Google Drive, restores SQLite, and downloads
-  /// any missing receipt photos referenced by the restored transactions.
+  /// only missing receipt photos that do not already exist locally.
   Future<void> restoreFromGoogleDriveSnapshot(
     String fileId, {
     bool interactive = true,
+    void Function(BackupProgress progress)? onProgress,
   }) async {
+    onProgress?.call(
+      const BackupProgress(
+        progress: 0.02,
+        statusText: 'Menyiapkan proses restore...',
+      ),
+    );
+
+    const dbDownloadStart = 0.05;
+    const dbDownloadEnd = 0.25;
+    onProgress?.call(
+      const BackupProgress(
+        progress: dbDownloadStart,
+        statusText: 'Mengunduh snapshot database...',
+      ),
+    );
+
     final bytes = await GoogleDriveService.instance.downloadBackup(
       fileId,
       interactive: interactive,
+      onReceiveProgress: (received, total) {
+        final ratio = total > 0 ? (received / total).clamp(0.0, 1.0) : 0.5;
+        final current =
+            dbDownloadStart + (dbDownloadEnd - dbDownloadStart) * ratio;
+        onProgress?.call(
+          BackupProgress(
+            progress: current,
+            statusText: 'Mengunduh snapshot database...',
+          ),
+        );
+      },
+    );
+
+    onProgress?.call(
+      const BackupProgress(
+        progress: 0.28,
+        statusText: 'Memulihkan database lokal...',
+      ),
     );
     await restoreFromBackupBytes(bytes);
 
+    onProgress?.call(
+      const BackupProgress(
+        progress: 0.32,
+        statusText: 'Memeriksa foto struk transaksi...',
+      ),
+    );
+
     final txs = await DatabaseHelper.instance.getTransactions();
-    final neededByBasename = <String, List<String>>{};
-    for (final tx in txs) {
-      final img = tx.img?.trim() ?? '';
-      if (img.isEmpty) continue;
-      if (File(img).existsSync()) continue;
-      final base = p.basename(img);
-      if (base.isEmpty) continue;
-      neededByBasename.putIfAbsent(base, () => []).add(tx.id);
-    }
-
-    if (neededByBasename.isEmpty) return;
-
     final appDir = await getApplicationDocumentsDirectory();
-    final remoteReceipts = await GoogleDriveService.instance
-        .listSyncedReceipts(interactive: interactive);
+    final partitioned = partitionReceiptsForRestore(
+      transactions: txs.map((tx) => (id: tx.id, img: tx.img)),
+      appDirPath: appDir.path,
+    );
+
+    if (partitioned.alreadyLocal.isEmpty && partitioned.toDownload.isEmpty) {
+      onProgress?.call(
+        const BackupProgress(
+          progress: 0.96,
+          statusText: 'Menyelesaikan pemulihan...',
+        ),
+      );
+      return;
+    }
 
     final db = await DatabaseHelper.instance.database;
     final batch = db.batch();
     bool hasPathUpdates = false;
 
-    for (final entry in neededByBasename.entries) {
-      final baseName = entry.key;
-      final localTarget = File(p.join(appDir.path, baseName));
-
-      if (!await localTarget.exists()) {
-        final remoteFileId = remoteReceipts[baseName];
-        if (remoteFileId == null) continue;
-        try {
-          final imgBytes = await GoogleDriveService.instance.downloadBackup(
-            remoteFileId,
-            interactive: interactive,
-          );
-          await localTarget.writeAsBytes(imgBytes, flush: true);
-        } catch (e) {
-          debugPrint('Failed downloading synced receipt $baseName: $e');
-          continue;
-        }
-      }
-
-      for (final txId in entry.value) {
+    for (final entry in partitioned.alreadyLocal.values) {
+      for (final txId in entry.txIds) {
         batch.update(
           DatabaseHelper.transactionTableName,
-          {'img': localTarget.path},
+          {'img': entry.targetPath},
           where: 'id = ?',
           whereArgs: [txId],
         );
@@ -690,8 +765,76 @@ class BackupSyncService {
       }
     }
 
-    if (hasPathUpdates) {
-      await batch.commit(noResult: true);
+    try {
+      if (partitioned.toDownload.isNotEmpty) {
+        final remoteReceipts = await GoogleDriveService.instance
+            .listSyncedReceipts(interactive: interactive);
+
+        const receiptsStart = 0.36;
+        const receiptsEnd = 0.92;
+        const receiptsSpan = receiptsEnd - receiptsStart;
+        final entries = partitioned.toDownload.entries.toList();
+        final totalReceipts = entries.length;
+
+        for (int i = 0; i < totalReceipts; i++) {
+          final entry = entries[i];
+          final baseName = entry.key;
+          final localTarget = File(entry.value.targetPath);
+
+          final sliceStart =
+              receiptsStart + receiptsSpan * (i / totalReceipts);
+          final sliceEnd =
+              receiptsStart + receiptsSpan * ((i + 1) / totalReceipts);
+          final label = 'Mengunduh foto struk ${i + 1}/$totalReceipts...';
+
+          onProgress?.call(
+            BackupProgress(progress: sliceStart, statusText: label),
+          );
+
+          final remoteFileId = remoteReceipts[baseName];
+          if (remoteFileId == null) continue;
+          try {
+            final imgBytes = await GoogleDriveService.instance.downloadBackup(
+              remoteFileId,
+              interactive: interactive,
+              onReceiveProgress: (received, total) {
+                final ratio =
+                    total > 0 ? (received / total).clamp(0.0, 1.0) : 0.5;
+                final current =
+                    sliceStart + (sliceEnd - sliceStart) * ratio;
+                onProgress?.call(
+                  BackupProgress(progress: current, statusText: label),
+                );
+              },
+            );
+            if (imgBytes.isEmpty) continue;
+            await localTarget.writeAsBytes(imgBytes, flush: true);
+          } catch (e) {
+            debugPrint('Failed downloading synced receipt $baseName: $e');
+            continue;
+          }
+
+          for (final txId in entry.value.txIds) {
+            batch.update(
+              DatabaseHelper.transactionTableName,
+              {'img': localTarget.path},
+              where: 'id = ?',
+              whereArgs: [txId],
+            );
+            hasPathUpdates = true;
+          }
+        }
+      }
+    } finally {
+      if (hasPathUpdates) {
+        onProgress?.call(
+          const BackupProgress(
+            progress: 0.94,
+            statusText: 'Memperbarui referensi foto...',
+          ),
+        );
+        await batch.commit(noResult: true);
+      }
     }
   }
 

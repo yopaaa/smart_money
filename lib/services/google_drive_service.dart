@@ -589,24 +589,60 @@ class GoogleDriveService {
   Future<Uint8List> downloadBackup(
     String fileId, {
     bool interactive = true,
+    void Function(int receivedBytes, int totalBytes)? onReceiveProgress,
   }) async {
     final token = await _getAccessToken(interactive: interactive);
     final uri = Uri.parse(
       'https://www.googleapis.com/drive/v3/files/$fileId?alt=media',
     );
 
-    final response = await http
-        .get(uri, headers: {'Authorization': 'Bearer $token'})
-        .timeout(const Duration(seconds: 60));
+    if (onReceiveProgress == null) {
+      final response = await http
+          .get(uri, headers: {'Authorization': 'Bearer $token'})
+          .timeout(const Duration(seconds: 60));
 
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw GoogleDriveException(
-        'Gagal mengunduh backup dari Drive (${response.statusCode}): ${_extractDriveError(response.body)}',
-        statusCode: response.statusCode,
-      );
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw GoogleDriveException(
+          'Gagal mengunduh backup dari Drive (${response.statusCode}): ${_extractDriveError(response.body)}',
+          statusCode: response.statusCode,
+        );
+      }
+
+      return response.bodyBytes;
     }
 
-    return response.bodyBytes;
+    final client = http.Client();
+    try {
+      final request = http.Request('GET', uri)
+        ..headers['Authorization'] = 'Bearer $token';
+      final streamed = await client
+          .send(request)
+          .timeout(const Duration(seconds: 60));
+
+      if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
+        final body = await streamed.stream.bytesToString();
+        throw GoogleDriveException(
+          'Gagal mengunduh backup dari Drive (${streamed.statusCode}): ${_extractDriveError(body)}',
+          statusCode: streamed.statusCode,
+        );
+      }
+
+      final totalBytes = streamed.contentLength ?? -1;
+      final builder = BytesBuilder(copy: false);
+      int received = 0;
+      onReceiveProgress(0, totalBytes);
+
+      await for (final chunk
+          in streamed.stream.timeout(const Duration(seconds: 60))) {
+        builder.add(chunk);
+        received += chunk.length;
+        onReceiveProgress(received, totalBytes);
+      }
+
+      return builder.takeBytes();
+    } finally {
+      client.close();
+    }
   }
 
   Future<void> deleteBackup(String fileId, {bool interactive = true}) async {

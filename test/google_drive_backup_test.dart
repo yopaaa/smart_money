@@ -1,6 +1,9 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 import 'package:smart_money/models/currency_model.dart';
 import 'package:smart_money/providers/backup_provider.dart';
@@ -25,6 +28,11 @@ class MockBackupProvider extends ChangeNotifier implements BackupProvider {
   final bool _isBackingUp;
   final double _backupProgress;
   final String _backupStatusMessage;
+  bool _isRestoring;
+  double _restoreProgress;
+  String _restoreStatusMessage;
+  final Future<void> Function(String fileId, MockBackupProvider self)?
+      _onRestoreFromDrive;
 
   MockBackupProvider({
     GoogleAccountProfile? account,
@@ -38,6 +46,11 @@ class MockBackupProvider extends ChangeNotifier implements BackupProvider {
     bool isBackingUp = false,
     double backupProgress = 0.0,
     String backupStatusMessage = '',
+    bool isRestoring = false,
+    double restoreProgress = 0.0,
+    String restoreStatusMessage = '',
+    Future<void> Function(String fileId, MockBackupProvider self)?
+        onRestoreFromDrive,
   })  : _account = account,
         _serverClientId = serverClientId,
         _schedule = schedule,
@@ -48,7 +61,11 @@ class MockBackupProvider extends ChangeNotifier implements BackupProvider {
         _driveBackups = driveBackups,
         _isBackingUp = isBackingUp,
         _backupProgress = backupProgress,
-        _backupStatusMessage = backupStatusMessage;
+        _backupStatusMessage = backupStatusMessage,
+        _isRestoring = isRestoring,
+        _restoreProgress = restoreProgress,
+        _restoreStatusMessage = restoreStatusMessage,
+        _onRestoreFromDrive = onRestoreFromDrive;
 
   @override
   GoogleAccountProfile? get account => _account;
@@ -93,10 +110,45 @@ class MockBackupProvider extends ChangeNotifier implements BackupProvider {
   String get backupStatusMessage => _backupStatusMessage;
 
   @override
-  bool get isRestoring => false;
+  bool get isRestoring => _isRestoring;
+
+  @override
+  double get restoreProgress => _restoreProgress;
+
+  @override
+  String get restoreStatusMessage => _restoreStatusMessage;
+
+  void emitRestoreProgress(double progress, String statusMessage) {
+    _isRestoring = true;
+    _restoreProgress = progress;
+    _restoreStatusMessage = statusMessage;
+    notifyListeners();
+  }
 
   @override
   bool get isLoadingDriveList => false;
+
+  @override
+  Future<void> refreshDriveBackups({bool interactive = true}) async {}
+
+  @override
+  Future<void> restoreFromDrive(
+    String fileId,
+    TransactionProvider txProvider,
+  ) async {
+    _isRestoring = true;
+    notifyListeners();
+    try {
+      if (_onRestoreFromDrive != null) {
+        await _onRestoreFromDrive(fileId, this);
+      }
+    } finally {
+      _isRestoring = false;
+      _restoreProgress = 0.0;
+      _restoreStatusMessage = '';
+      notifyListeners();
+    }
+  }
 
   @override
   Future<void> setSchedule(BackupSchedule newSchedule) async {
@@ -245,6 +297,48 @@ void main() {
       );
 
       expect(missing, ['receipt_1003.png']);
+    });
+
+    test(
+        'partitionReceiptsForRestore skips valid local files and already-downloaded appDir files',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('smart_money_restore_part_');
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final appDir = Directory(p.join(tempDir.path, 'app_docs'))..createSync();
+      final otherDir = Directory(p.join(tempDir.path, 'other'))..createSync();
+
+      // 1. Valid file directly at stored tx.img path -> completely skipped
+      final exactFile = File(p.join(otherDir.path, 'exact.jpg'))
+        ..writeAsBytesSync([1, 2, 3]);
+      // 2. Old path in tx.img, but already downloaded in appDir -> remap only (no download)
+      final cachedInAppDir = File(p.join(appDir.path, 'cached.jpg'))
+        ..writeAsBytesSync([4, 5, 6]);
+      // 3. Old path in tx.img, 0-byte empty file in appDir -> must re-download
+      File(p.join(appDir.path, 'empty.jpg')).writeAsBytesSync([]);
+
+      final res = BackupSyncService.instance.partitionReceiptsForRestore(
+        transactions: [
+          (id: 'tx1', img: exactFile.path),
+          (id: 'tx2', img: '/old/device/path/cached.jpg'),
+          (id: 'tx3', img: '/old/device/path/empty.jpg'),
+          (id: 'tx4', img: '/old/device/path/missing.jpg'),
+          (id: 'tx5', img: '/old/device/path/missing.jpg'),
+        ],
+        appDirPath: appDir.path,
+      );
+
+      expect(res.alreadyLocal.keys, ['cached.jpg']);
+      expect(res.alreadyLocal['cached.jpg']?.targetPath, cachedInAppDir.path);
+      expect(res.alreadyLocal['cached.jpg']?.txIds, ['tx2']);
+
+      expect(res.toDownload.keys.toSet(), {'empty.jpg', 'missing.jpg'});
+      expect(res.toDownload['missing.jpg']?.txIds, ['tx4', 'tx5']);
     });
 
     test('DriveBackupFile parses snapshot kind and newReceiptsUploaded', () {
@@ -472,6 +566,99 @@ void main() {
       expect(find.text('Mengunggah foto 5/12...'), findsOneWidget);
       expect(find.text('42%'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'BackupRestoreScreen 3-dot menu has Restore dari Google Drive and shows progress dialog while restoring',
+        (tester) async {
+      final restoreCompleter = Completer<void>();
+      String? restoredFileId;
+
+      final sampleBackups = [
+        DriveBackupFile(
+          id: 'backup_latest',
+          name: 'smart_money_backup_2026-11-29.smbak',
+          sizeBytes: 245760,
+          createdTime: DateTime(2026, 11, 29, 19, 30),
+          modifiedTime: DateTime(2026, 11, 29, 19, 30),
+          transactionCount: 45,
+          receiptCount: 10,
+        ),
+        DriveBackupFile(
+          id: 'backup_older',
+          name: 'smart_money_backup_2026-11-28.smbak',
+          sizeBytes: 220000,
+          createdTime: DateTime(2026, 11, 28, 10, 0),
+          modifiedTime: DateTime(2026, 11, 28, 10, 0),
+          transactionCount: 40,
+          receiptCount: 8,
+        ),
+      ];
+
+      final mockBackup = MockBackupProvider(
+        account: sampleProfile,
+        driveBackups: sampleBackups,
+        onRestoreFromDrive: (fileId, self) async {
+          restoredFileId = fileId;
+          self.emitRestoreProgress(0.54, 'Mengunduh foto struk 2/5...');
+          await restoreCompleter.future;
+        },
+      );
+      final mockTx = MockSimpleTxProvider();
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider(create: (_) => ThemeProvider()),
+            ChangeNotifierProvider<TransactionProvider>.value(value: mockTx),
+            ChangeNotifierProvider<BackupProvider>.value(value: mockBackup),
+          ],
+          child: const MaterialApp(home: BackupRestoreScreen()),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      // Open 3-dot menu in AppBar
+      await tester.tap(find.byIcon(Icons.more_vert));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Restore dari Google Drive'), findsOneWidget);
+      await tester.tap(find.text('Restore dari Google Drive'));
+      await tester.pumpAndSettle();
+
+      // Backup list sheet opens with latest backup tagged 'Terbaru'
+      expect(find.text('Riwayat Backup di Google Drive'), findsOneWidget);
+      expect(find.text('Terbaru'), findsOneWidget);
+      expect(find.text('Restore'), findsNWidgets(2));
+
+      // Tap Restore on the newest (first) backup
+      await tester.tap(find.text('Restore').first);
+      await tester.pumpAndSettle();
+
+      // Confirm restore dialog
+      expect(find.text('Restore dari Google Drive?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Restore'));
+      await tester.pump();
+      await tester.pump();
+
+      // Restore progress dialog is visible with live percentage & status text
+      expect(find.text('Memulihkan dari Drive'), findsOneWidget);
+      expect(find.text('Mengunduh foto struk 2/5...'), findsOneWidget);
+      expect(find.text('54%'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(restoredFileId, 'backup_latest');
+
+      // Complete restore -> progress dialog closes and success SnackBar appears
+      restoreCompleter.complete();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Memulihkan dari Drive'), findsNothing);
+      expect(
+        find.text('Data berhasil dipulihkan dari Google Drive!'),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     });
   });
