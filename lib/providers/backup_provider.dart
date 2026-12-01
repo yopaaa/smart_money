@@ -62,9 +62,31 @@ class BackupProvider extends ChangeNotifier {
       _account = await GoogleDriveService.instance.getSavedProfile();
 
       if (_account != null) {
-        // Attempt silent refresh of profile & schedule WorkManager
-        _account = await GoogleDriveService.instance.trySilentSignIn() ??
-            _account;
+        // Notify listeners immediately from cached profile so Settings / UI render
+        // name, email & local avatar without waiting on any network request.
+        notifyListeners();
+
+        // Only cache avatar photo once on disk if photoUrl is present and local file is missing.
+        if (_account!.photoUrl != null &&
+            _account!.photoUrl!.trim().isNotEmpty &&
+            !_account!.hasLocalPhoto) {
+          final updated = await GoogleDriveService.instance
+              .cacheProfileAvatarIfNeeded(_account!);
+          if (updated != null) {
+            _account = updated;
+          }
+        }
+
+        // Skip unnecessary silent sign-in calls just to read profile name; only
+        // refresh session silently when background/auto-sync is active or profile was placeholder.
+        final isPlaceholderProfile =
+            _account!.displayName == 'Pengguna Google' ||
+                _account!.email == 'Akun Google Terhubung';
+        if (isPlaceholderProfile || _schedule != BackupSchedule.off) {
+          _account = await GoogleDriveService.instance.trySilentSignIn() ??
+              _account;
+        }
+
         if (_schedule != BackupSchedule.off) {
           await BackupSyncService.instance.applyScheduleToWorkmanager(
             _schedule,

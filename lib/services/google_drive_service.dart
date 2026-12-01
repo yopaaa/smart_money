@@ -1,8 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'database_helper.dart';
 
 class GoogleAccountProfile {
@@ -10,19 +13,50 @@ class GoogleAccountProfile {
   final String email;
   final String displayName;
   final String? photoUrl;
+  final String? localPhotoPath;
+  final int? cachedAtMs;
 
   const GoogleAccountProfile({
     required this.id,
     required this.email,
     required this.displayName,
     this.photoUrl,
+    this.localPhotoPath,
+    this.cachedAtMs,
   });
+
+  bool get hasLocalPhoto {
+    final path = localPhotoPath?.trim() ?? '';
+    if (path.isEmpty) return false;
+    final file = File(path);
+    return file.existsSync() && file.lengthSync() > 0;
+  }
+
+  GoogleAccountProfile copyWith({
+    String? id,
+    String? email,
+    String? displayName,
+    String? photoUrl,
+    String? localPhotoPath,
+    int? cachedAtMs,
+  }) {
+    return GoogleAccountProfile(
+      id: id ?? this.id,
+      email: email ?? this.email,
+      displayName: displayName ?? this.displayName,
+      photoUrl: photoUrl ?? this.photoUrl,
+      localPhotoPath: localPhotoPath ?? this.localPhotoPath,
+      cachedAtMs: cachedAtMs ?? this.cachedAtMs,
+    );
+  }
 
   Map<String, dynamic> toMap() => {
         'id': id,
         'email': email,
         'displayName': displayName,
         'photoUrl': photoUrl,
+        'localPhotoPath': localPhotoPath,
+        'cachedAtMs': cachedAtMs,
       };
 
   factory GoogleAccountProfile.fromMap(Map<String, dynamic> map) {
@@ -33,6 +67,8 @@ class GoogleAccountProfile {
       email: email,
       displayName: name.isNotEmpty ? name : email,
       photoUrl: map['photoUrl']?.toString(),
+      localPhotoPath: map['localPhotoPath']?.toString(),
+      cachedAtMs: int.tryParse(map['cachedAtMs']?.toString() ?? ''),
     );
   }
 }
@@ -118,6 +154,7 @@ class GoogleDriveService {
 
   static const String settingGoogleProfileKey = '@google_account_info';
   static const String settingServerClientIdKey = '@google_server_client_id';
+  static const String cachedAvatarFileName = 'google_profile_avatar.jpg';
   static const int maxRetainedBackups = 5;
 
   bool _isInitialized = false;
@@ -126,6 +163,7 @@ class GoogleDriveService {
   GoogleAccountProfile? _cachedProfile;
   String? _cachedServerClientId;
   String? _lastAccessToken;
+  bool _isCachingAvatar = false;
 
   Future<String?> getServerClientId() async {
     if (_cachedServerClientId != null && _cachedServerClientId!.isNotEmpty) {
@@ -169,15 +207,79 @@ class GoogleDriveService {
   }
 
   Future<void> _saveProfile(GoogleAccountProfile? profile) async {
-    _cachedProfile = profile;
+    final enriched = profile?.copyWith(
+      cachedAtMs: profile.cachedAtMs ?? DateTime.now().millisecondsSinceEpoch,
+    );
+    _cachedProfile = enriched;
     try {
       await DatabaseHelper.instance.saveSetting(
         settingGoogleProfileKey,
-        profile?.toMap(),
+        enriched?.toMap(),
       );
     } catch (e) {
       debugPrint('GoogleDriveService _saveProfile error: $e');
     }
+  }
+
+  /// Downloads and caches the profile avatar photo locally once so Settings and
+  /// Account screens never repeatedly hit the network for the avatar image.
+  Future<GoogleAccountProfile?> cacheProfileAvatarIfNeeded(
+    GoogleAccountProfile profile, {
+    String? targetPathOverride,
+    Future<Uint8List?> Function(String url)? fetcherOverride,
+  }) async {
+    final url = profile.photoUrl?.trim() ?? '';
+    if (url.isEmpty || profile.hasLocalPhoto || _isCachingAvatar) {
+      return null;
+    }
+
+    _isCachingAvatar = true;
+    try {
+      String targetPath;
+      if (targetPathOverride != null) {
+        targetPath = targetPathOverride;
+      } else {
+        final appDir = await getApplicationDocumentsDirectory();
+        targetPath = p.join(appDir.path, cachedAvatarFileName);
+      }
+
+      final targetFile = File(targetPath);
+      if (targetFile.existsSync() && targetFile.lengthSync() > 0) {
+        final updated = profile.copyWith(
+          localPhotoPath: targetPath,
+          cachedAtMs: DateTime.now().millisecondsSinceEpoch,
+        );
+        await _saveProfile(updated);
+        return updated;
+      }
+
+      Uint8List? bytes;
+      if (fetcherOverride != null) {
+        bytes = await fetcherOverride(url);
+      } else {
+        final res = await http
+            .get(Uri.parse(url))
+            .timeout(const Duration(seconds: 10));
+        if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
+          bytes = res.bodyBytes;
+        }
+      }
+
+      if (bytes != null && bytes.isNotEmpty) {
+        await targetFile.writeAsBytes(bytes, flush: true);
+        final updated = profile.copyWith(
+          localPhotoPath: targetPath,
+          cachedAtMs: DateTime.now().millisecondsSinceEpoch,
+        );
+        await _saveProfile(updated);
+        return updated;
+      }
+    } catch (e) {
+      debugPrint('GoogleDriveService cacheProfileAvatarIfNeeded error: $e');
+    } finally {
+      _isCachingAvatar = false;
+    }
+    return null;
   }
 
   Future<void> ensureInitialized() async {
@@ -265,7 +367,7 @@ class GoogleDriveService {
         }
         _lastAccessToken = authz.accessToken;
 
-        final profile = GoogleAccountProfile(
+        final initialProfile = GoogleAccountProfile(
           id: user.id,
           email: user.email,
           displayName: (user.displayName ?? '').isNotEmpty
@@ -273,8 +375,10 @@ class GoogleDriveService {
               : user.email,
           photoUrl: user.photoUrl,
         );
-        await _saveProfile(profile);
-        return profile;
+        await _saveProfile(initialProfile);
+        final withCachedAvatar =
+            await cacheProfileAvatarIfNeeded(initialProfile);
+        return withCachedAvatar ?? initialProfile;
       }
 
       // Direct Android OAuth flow via AuthorizationClient (pops up Google
@@ -291,7 +395,8 @@ class GoogleDriveService {
 
       final profile = await _fetchGoogleUserProfile(authz.accessToken);
       await _saveProfile(profile);
-      return profile;
+      final withCachedAvatar = await cacheProfileAvatarIfNeeded(profile);
+      return withCachedAvatar ?? profile;
     } on GoogleSignInException catch (e) {
       if (e.code == GoogleSignInExceptionCode.canceled) {
         throw GoogleDriveException('Login Google dibatalkan.');
@@ -353,9 +458,16 @@ class GoogleDriveService {
     } catch (e) {
       debugPrint('GoogleDriveService signOut error: $e');
     } finally {
+      final cachedPath = _cachedProfile?.localPhotoPath;
       _currentGoogleUser = null;
       _lastAccessToken = null;
       await _saveProfile(null);
+      if (cachedPath != null && cachedPath.isNotEmpty) {
+        try {
+          final file = File(cachedPath);
+          if (file.existsSync()) file.deleteSync();
+        } catch (_) {}
+      }
     }
   }
 

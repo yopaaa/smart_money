@@ -22,6 +22,7 @@ import 'report_screen.dart';
 import '../../providers/security_provider.dart';
 import '../../services/gemini_voice_service.dart';
 import '../../services/notification_service.dart';
+import '../../widgets/google_profile_avatar.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -538,9 +539,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required Color subtitleColor,
   }) {
     final profile = backupProvider.account!;
-    final initial = profile.displayName.isNotEmpty
-        ? profile.displayName[0].toUpperCase()
-        : 'G';
 
     return Container(
       decoration: BoxDecoration(
@@ -573,24 +571,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             padding: const EdgeInsets.all(16),
             child: Row(
               children: [
-                CircleAvatar(
+                GoogleProfileAvatar(
+                  profile: profile,
                   radius: 26,
                   backgroundColor: Colors.white.withOpacity(0.22),
-                  backgroundImage: (profile.photoUrl != null &&
-                          profile.photoUrl!.trim().isNotEmpty)
-                      ? NetworkImage(profile.photoUrl!)
-                      : null,
-                  child: (profile.photoUrl == null ||
-                          profile.photoUrl!.trim().isEmpty)
-                      ? Text(
-                          initial,
-                          style: const TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white,
-                          ),
-                        )
-                      : null,
+                  fontSize: 20,
                 ),
                 const SizedBox(width: 14),
                 Expanded(

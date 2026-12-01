@@ -10,6 +10,7 @@ import '../../providers/backup_provider.dart';
 import '../../providers/transaction_provider.dart';
 import '../../services/backup_sync_service.dart';
 import '../../services/database_helper.dart';
+import '../../widgets/google_profile_avatar.dart';
 import 'drive_restore_sheet.dart';
 
 class BackupRestoreScreen extends StatefulWidget {
@@ -367,24 +368,13 @@ class _BackupRestoreScreenState extends State<BackupRestoreScreen> {
                         ),
                         child: Row(
                           children: [
-                            CircleAvatar(
+                            GoogleProfileAvatar(
+                              profile: profile,
                               radius: 18,
                               backgroundColor:
                                   AppColors.primary.withOpacity(0.15),
-                              backgroundImage: (profile.photoUrl != null &&
-                                      profile.photoUrl!.isNotEmpty)
-                                  ? NetworkImage(profile.photoUrl!)
-                                  : null,
-                              child: (profile.photoUrl == null ||
-                                      profile.photoUrl!.isEmpty)
-                                  ? Text(
-                                      profile.displayName[0].toUpperCase(),
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        color: AppColors.primary,
-                                      ),
-                                    )
-                                  : null,
+                              textColor: AppColors.primary,
+                              fontSize: 15,
                             ),
                             const SizedBox(width: 10),
                             Expanded(

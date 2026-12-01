@@ -5,6 +5,7 @@ import '../../constants/app_colors.dart';
 import '../../providers/backup_provider.dart';
 import '../../services/backup_sync_service.dart';
 import '../../services/google_drive_service.dart';
+import '../../widgets/google_profile_avatar.dart';
 import 'backup_restore_screen.dart';
 
 class AccountInfoScreen extends StatefulWidget {
@@ -285,10 +286,6 @@ class _AccountInfoScreenState extends State<AccountInfoScreen> {
     required GoogleAccountProfile profile,
     required bool isDark,
   }) {
-    final initial = profile.displayName.isNotEmpty
-        ? profile.displayName[0].toUpperCase()
-        : 'G';
-
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
@@ -308,24 +305,11 @@ class _AccountInfoScreenState extends State<AccountInfoScreen> {
       ),
       child: Row(
         children: [
-          CircleAvatar(
+          GoogleProfileAvatar(
+            profile: profile,
             radius: 30,
             backgroundColor: Colors.white.withOpacity(0.22),
-            backgroundImage: (profile.photoUrl != null &&
-                    profile.photoUrl!.trim().isNotEmpty)
-                ? NetworkImage(profile.photoUrl!)
-                : null,
-            child: (profile.photoUrl == null ||
-                    profile.photoUrl!.trim().isEmpty)
-                ? Text(
-                    initial,
-                    style: const TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  )
-                : null,
+            fontSize: 22,
           ),
           const SizedBox(width: 14),
           Expanded(
