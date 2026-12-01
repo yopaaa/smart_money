@@ -12,6 +12,8 @@ import 'package:smart_money/constants/app_icons.dart';
 import 'package:smart_money/screens/accounts/create_account_screen.dart';
 import 'package:smart_money/screens/accounts/modify_account_order_screen.dart';
 import 'package:smart_money/screens/home/history_screen.dart';
+import 'package:smart_money/screens/home/main_navigation_screen.dart';
+import 'package:smart_money/screens/home/search_screen.dart';
 import 'package:smart_money/screens/settings/category_management_screen.dart';
 import 'package:smart_money/screens/settings/file_export_screen.dart';
 import 'package:smart_money/screens/settings/report_screen.dart';
@@ -460,9 +462,105 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'SearchScreen autofocuses the search input immediately on open',
+    (tester) async {
+      final mockTx = _PickerMockTransactionProvider();
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider(create: (_) => ThemeProvider()),
+            ChangeNotifierProvider<TransactionProvider>.value(value: mockTx),
+          ],
+          child: const MaterialApp(home: SearchScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final textField = tester.widget<TextField>(find.byType(TextField));
+      expect(textField.autofocus, isTrue);
+      expect(textField.focusNode?.hasFocus, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Adding a copied transaction from Search returns directly to main HistoryScreen',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final mockTx = _PickerMockTransactionProvider();
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider(create: (_) => ThemeProvider()),
+            ChangeNotifierProvider<TransactionProvider>.value(value: mockTx),
+          ],
+          child: const MaterialApp(home: MainNavigationScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Switch to Accounts tab first to verify Copy returns to History tab (0)
+      await tester.tap(find.byIcon(Ionicons.albums));
+      await tester.pumpAndSettle();
+      expect(tester.widget<IndexedStack>(find.byType(IndexedStack)).index, 2);
+
+      // Push SearchScreen -> TransactionDetailScreen -> Salin -> TransactionFormScreen
+      final navContext = tester.element(find.byType(MainNavigationScreen));
+      Navigator.push(
+        navContext,
+        MaterialPageRoute(builder: (_) => const SearchScreen()),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SearchScreen), findsOneWidget);
+      await tester.tap(find.text('Beli Kopi'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(TransactionDetailScreen), findsOneWidget);
+      await tester.tap(find.text('Salin'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(TransactionFormScreen), findsOneWidget);
+      expect(find.text('Tambah Transaksi'), findsOneWidget);
+
+      await tester.tap(find.text('Tambah Transaksi'));
+      await tester.pumpAndSettle();
+
+      // Must land directly on MainNavigationScreen tab 0 (History tab), skipping Detail & Search
+      expect(find.byType(TransactionFormScreen), findsNothing);
+      expect(find.byType(TransactionDetailScreen), findsNothing);
+      expect(find.byType(SearchScreen), findsNothing);
+      expect(find.byType(MainNavigationScreen), findsOneWidget);
+      expect(tester.widget<IndexedStack>(find.byType(IndexedStack)).index, 0);
+      expect(mockTx.addedCount, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 class _PickerMockTransactionProvider extends TransactionProvider {
+  int addedCount = 0;
+
+  late final List<TransactionModel> _mockTransactions = [
+    TransactionModel(
+      id: 'tx-1',
+      title: 'Beli Kopi',
+      amount: 25000,
+      type: 'expense',
+      accountId: 'acc-1',
+      createdAt: DateTime.now().millisecondsSinceEpoch.toString(),
+      category: 'cat-1',
+    ),
+  ];
+
   List<CategoryModel> _mockCats = [
     CategoryModel(
       id: 'cat-1',
@@ -534,6 +632,67 @@ class _PickerMockTransactionProvider extends TransactionProvider {
   @override
   List<CategoryModel> getCategoriesByType(String type) =>
       _mockCats.where((c) => c.type == type).toList();
+
+  @override
+  AccountModel? findAccount(String? id) {
+    if (id == null) return null;
+    for (final a in _mockAccounts) {
+      if (a.id == id) return a;
+    }
+    return null;
+  }
+
+  @override
+  CategoryModel? getCategoryById(String? id) {
+    if (id == null) return null;
+    for (final c in _mockCats) {
+      if (c.id == id) return c;
+    }
+    return null;
+  }
+
+  @override
+  Future<TransactionModel?> getTransactionById(String id) async {
+    for (final t in _mockTransactions) {
+      if (t.id == id) return t;
+    }
+    return null;
+  }
+
+  @override
+  Future<List<TransactionModel>> filterTransactions({
+    String? type,
+    String? category,
+    String? accountId,
+    int? startDate,
+    int? endDate,
+    int? minAmount,
+    int? maxAmount,
+    String? search,
+    bool? hasImage,
+    int? limit,
+    int? offset,
+  }) async {
+    return _mockTransactions.where((t) {
+      if (type != null && t.type != type) return false;
+      if (hasImage == true && (t.img == null || t.img!.isEmpty)) return false;
+      if (search != null &&
+          search.isNotEmpty &&
+          !t.title.toLowerCase().contains(search.toLowerCase())) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  @override
+  Future<void> addTransaction(TransactionModel tx) async {
+    addedCount++;
+    _mockTransactions.add(
+      tx.copyWith(id: 'tx-added-$addedCount'),
+    );
+    notifyListeners();
+  }
 
   @override
   Future<void> updateCategoryOrder(

@@ -15,6 +15,7 @@ class SearchScreen extends StatefulWidget {
 
 class _SearchScreenState extends State<SearchScreen> {
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
   String? _selectedType;
   List<TransactionModel> _results = [];
 
@@ -23,6 +24,11 @@ class _SearchScreenState extends State<SearchScreen> {
     super.initState();
     _performSearch();
     _searchController.addListener(_performSearch);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _searchFocusNode.requestFocus();
+      }
+    });
   }
 
   Future<void> _performSearch() async {
@@ -43,6 +49,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   void dispose() {
+    _searchFocusNode.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -70,6 +77,8 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
             child: TextField(
               controller: _searchController,
+              focusNode: _searchFocusNode,
+              autofocus: true,
               decoration: InputDecoration(
                 hintText: 'Search by title or description...',
                 hintStyle: TextStyle(color: Colors.grey.shade400, fontSize: 14),

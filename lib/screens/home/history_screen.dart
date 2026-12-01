@@ -36,11 +36,17 @@ class _HistorySpacerEntry extends _HistoryEntry {
 class HistoryScreen extends StatefulWidget {
   const HistoryScreen({super.key});
 
+  /// Switches to the main Transactions list tab (index 0) and refreshes data.
+  static void navigateToTransactionsTab() {
+    _HistoryScreenState._activeState?._showTransactionsTab();
+  }
+
   @override
   State<HistoryScreen> createState() => _HistoryScreenState();
 }
 
 class _HistoryScreenState extends State<HistoryScreen> {
+  static _HistoryScreenState? _activeState;
   ViewMode _viewMode = ViewMode.month;
   DateTime _selectedDate = DateTime.now();
   late final ValueNotifier<int> _tabNotifier;
@@ -60,10 +66,22 @@ class _HistoryScreenState extends State<HistoryScreen> {
   @override
   void initState() {
     super.initState();
+    _activeState = this;
     _tabNotifier = ValueNotifier<int>(0);
     _pageController = PageController(initialPage: 0);
     _recomputePeriodBounds();
     _fetchTransactions();
+  }
+
+  void _showTransactionsTab() {
+    if (!mounted) return;
+    if (_tabNotifier.value != 0) {
+      _tabNotifier.value = 0;
+      if (_pageController.hasClients) {
+        _pageController.jumpToPage(0);
+      }
+    }
+    _fetchTransactions(showLoading: false);
   }
 
   @override
@@ -79,6 +97,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   @override
   void dispose() {
+    if (identical(_activeState, this)) {
+      _activeState = null;
+    }
     _provider?.removeListener(_onProviderChanged);
     _tabNotifier.dispose();
     _pageController.dispose();

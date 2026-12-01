@@ -96,12 +96,40 @@ class CustomNotchedShape extends NotchedShape {
 class MainNavigationScreen extends StatefulWidget {
   const MainNavigationScreen({super.key});
 
+  /// Switches the bottom navigation back to the main Transaction History tab.
+  static void navigateToHistory() {
+    _MainNavigationScreenState._activeState?.switchToHistoryTab();
+    HistoryScreen.navigateToTransactionsTab();
+  }
+
   @override
   State<MainNavigationScreen> createState() => _MainNavigationScreenState();
 }
 
 class _MainNavigationScreenState extends State<MainNavigationScreen> {
+  static _MainNavigationScreenState? _activeState;
   int _currentIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _activeState = this;
+  }
+
+  @override
+  void dispose() {
+    if (identical(_activeState, this)) {
+      _activeState = null;
+    }
+    super.dispose();
+  }
+
+  void switchToHistoryTab() {
+    if (!mounted) return;
+    if (_currentIndex != 0) {
+      setState(() => _currentIndex = 0);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

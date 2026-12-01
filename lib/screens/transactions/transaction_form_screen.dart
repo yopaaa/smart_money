@@ -21,6 +21,7 @@ import '../../utils/currency_formatter.dart';
 import '../../widgets/action_button.dart';
 import '../../widgets/animated_tab_bar.dart';
 import '../../widgets/compact_option_picker_dialog.dart';
+import '../home/main_navigation_screen.dart';
 import 'voice_transaction_dialog.dart';
 
 class TransactionFormScreen extends StatefulWidget {
@@ -329,11 +330,15 @@ class _TransactionFormScreenState extends State<TransactionFormScreen> {
     try {
       if (widget.editTransaction != null) {
         await provider.editTransaction(widget.editTransaction!.id, tx);
+        if (mounted) {
+          Navigator.pop(context, true);
+        }
       } else {
         await provider.addTransaction(tx);
-      }
-      if (mounted) {
-        Navigator.pop(context, true);
+        if (mounted) {
+          MainNavigationScreen.navigateToHistory();
+          Navigator.of(context).popUntil((route) => route.isFirst);
+        }
       }
     } catch (e) {
       if (mounted) {
