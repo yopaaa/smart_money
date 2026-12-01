@@ -487,6 +487,49 @@ void main() {
   );
 
   testWidgets(
+    'SearchScreen limits initial list to last 10 days and searches older records when query entered',
+    (tester) async {
+      final mockTx = _PickerMockTransactionProvider();
+      final oldDate = DateTime.now().subtract(const Duration(days: 20));
+      mockTx.addMockTransactionDirect(
+        TransactionModel(
+          id: 'tx-old',
+          title: 'Transaksi Lama',
+          amount: 75000,
+          type: 'expense',
+          accountId: 'acc-1',
+          createdAt: oldDate.millisecondsSinceEpoch.toString(),
+          category: 'cat-1',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider(create: (_) => ThemeProvider()),
+            ChangeNotifierProvider<TransactionProvider>.value(value: mockTx),
+          ],
+          child: const MaterialApp(home: SearchScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Default view shows recent (last 10 days) and excludes 20-day-old item
+      expect(find.text('Beli Kopi'), findsOneWidget);
+      expect(find.text('Transaksi Lama'), findsNothing);
+
+      // Typing a keyword searches beyond the 10-day window (after debounce)
+      await tester.enterText(find.byType(TextField), 'Lama');
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Transaksi Lama'), findsOneWidget);
+      expect(find.text('Beli Kopi'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'Adding a copied transaction from Search returns directly to main HistoryScreen',
     (tester) async {
       tester.view.physicalSize = const Size(800, 1200);
@@ -673,16 +716,27 @@ class _PickerMockTransactionProvider extends TransactionProvider {
     int? limit,
     int? offset,
   }) async {
-    return _mockTransactions.where((t) {
+    Iterable<TransactionModel> filtered = _mockTransactions.where((t) {
       if (type != null && t.type != type) return false;
       if (hasImage == true && (t.img == null || t.img!.isEmpty)) return false;
+      final ts = t.dateTime.millisecondsSinceEpoch;
+      if (startDate != null && ts < startDate) return false;
+      if (endDate != null && ts > endDate) return false;
       if (search != null &&
           search.isNotEmpty &&
           !t.title.toLowerCase().contains(search.toLowerCase())) {
         return false;
       }
       return true;
-    }).toList();
+    });
+    if (limit != null) {
+      filtered = filtered.take(limit);
+    }
+    return filtered.toList();
+  }
+
+  void addMockTransactionDirect(TransactionModel tx) {
+    _mockTransactions.add(tx);
   }
 
   @override
