@@ -9,6 +9,7 @@ import 'package:smart_money/models/transaction_model.dart';
 import 'package:smart_money/providers/theme_provider.dart';
 import 'package:smart_money/providers/transaction_provider.dart';
 import 'package:smart_money/constants/app_icons.dart';
+import 'package:smart_money/screens/accounts/accounts_screen.dart';
 import 'package:smart_money/screens/accounts/create_account_screen.dart';
 import 'package:smart_money/screens/accounts/modify_account_order_screen.dart';
 import 'package:smart_money/screens/home/history_screen.dart';
@@ -23,6 +24,7 @@ import 'package:smart_money/screens/statistics/stats_screen.dart';
 import 'package:smart_money/screens/transactions/transaction_detail_screen.dart';
 import 'package:smart_money/screens/transactions/transaction_form_screen.dart';
 import 'package:smart_money/widgets/animated_tab_bar.dart';
+import 'package:smart_money/widgets/slide_indexed_stack.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -553,7 +555,7 @@ void main() {
       // Switch to Accounts tab first to verify Copy returns to History tab (0)
       await tester.tap(find.byIcon(Ionicons.albums));
       await tester.pumpAndSettle();
-      expect(tester.widget<IndexedStack>(find.byType(IndexedStack)).index, 2);
+      expect(tester.widget<SlideIndexedStack>(find.byType(SlideIndexedStack)).index, 2);
 
       // Push SearchScreen -> TransactionDetailScreen -> Salin -> TransactionFormScreen
       final navContext = tester.element(find.byType(MainNavigationScreen));
@@ -582,8 +584,101 @@ void main() {
       expect(find.byType(TransactionDetailScreen), findsNothing);
       expect(find.byType(SearchScreen), findsNothing);
       expect(find.byType(MainNavigationScreen), findsOneWidget);
-      expect(tester.widget<IndexedStack>(find.byType(IndexedStack)).index, 0);
+      expect(tester.widget<SlideIndexedStack>(find.byType(SlideIndexedStack)).index, 0);
       expect(mockTx.addedCount, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Horizontal swipe navigation flows smoothly across History -> Stats (Income/Expense) -> Accounts -> Settings and back',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final mockTx = _PickerMockTransactionProvider();
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider(create: (_) => ThemeProvider()),
+            ChangeNotifierProvider<TransactionProvider>.value(value: mockTx),
+          ],
+          child: const MaterialApp(home: MainNavigationScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      int currentTab() =>
+          tester.widget<SlideIndexedStack>(find.byType(SlideIndexedStack)).index;
+
+      Future<void> swipeLeftToRight(Finder target) async {
+        await tester.fling(target, const Offset(300, 0), 1000);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> swipeRightToLeft(Finder target) async {
+        await tester.fling(target, const Offset(-300, 0), 1000);
+        await tester.pumpAndSettle();
+      }
+
+      // 1. Start at History Transactions (index 0, sub-tab 0)
+      expect(currentTab(), 0);
+      expect(tester.widget<AnimatedTabBar>(find.byType(AnimatedTabBar)).activeIndex, 0);
+
+      // Swipe to History Gallery (sub-tab 1)
+      await swipeRightToLeft(find.byType(PageView));
+      expect(currentTab(), 0);
+      expect(tester.widget<AnimatedTabBar>(find.byType(AnimatedTabBar)).activeIndex, 1);
+
+      // Swipe again past Gallery -> Statistics (Income)
+      await swipeRightToLeft(find.byType(PageView));
+      expect(currentTab(), 1);
+      expect(find.text('Pemasukan'), findsOneWidget);
+
+      // Swipe right on Stats -> Expense
+      await swipeRightToLeft(find.byType(StatsScreen));
+      expect(currentTab(), 1);
+      expect(find.text('Pengeluaran'), findsOneWidget);
+
+      // Swipe right again past Expense -> Accounts (Buckets)
+      await swipeRightToLeft(find.byType(StatsScreen));
+      expect(currentTab(), 2);
+
+      // Swipe right on Accounts -> Settings
+      await swipeRightToLeft(find.byType(AccountsScreen));
+      expect(currentTab(), 3);
+
+      // Swiping right on Settings stays at Settings (cannot go past end)
+      await swipeRightToLeft(find.byType(SettingsScreen));
+      expect(currentTab(), 3);
+
+      // Now swipe backwards: Settings -> Accounts
+      await swipeLeftToRight(find.byType(SettingsScreen));
+      expect(currentTab(), 2);
+
+      // Accounts -> Statistics (Expense)
+      await swipeLeftToRight(find.byType(AccountsScreen));
+      expect(currentTab(), 1);
+      expect(find.text('Pengeluaran'), findsOneWidget);
+
+      // Statistics Expense -> Income
+      await swipeLeftToRight(find.byType(StatsScreen));
+      expect(currentTab(), 1);
+      expect(find.text('Pemasukan'), findsOneWidget);
+
+      // Statistics Income -> History (Gallery)
+      await swipeLeftToRight(find.byType(StatsScreen));
+      expect(currentTab(), 0);
+      expect(tester.widget<AnimatedTabBar>(find.byType(AnimatedTabBar)).activeIndex, 1);
+
+      // History Gallery -> History Transactions
+      await swipeLeftToRight(find.byType(PageView));
+      expect(currentTab(), 0);
+      expect(tester.widget<AnimatedTabBar>(find.byType(AnimatedTabBar)).activeIndex, 0);
+
       expect(tester.takeException(), isNull);
     },
   );

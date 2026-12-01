@@ -23,9 +23,12 @@ import '../../providers/security_provider.dart';
 import '../../services/gemini_voice_service.dart';
 import '../../services/notification_service.dart';
 import '../../widgets/google_profile_avatar.dart';
+import '../../widgets/horizontal_swipe_wrapper.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  final VoidCallback? onSwipeToAccounts;
+
+  const SettingsScreen({super.key, this.onSwipeToAccounts});
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -88,8 +91,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       backgroundColor: bgColor,
       body: SafeArea(
         bottom: false,
-        child: Column(
-          children: [
+        child: HorizontalSwipeWrapper(
+          onSwipeLeft: widget.onSwipeToAccounts,
+          child: Column(
+            children: [
             // Top Header: Settings
             Container(
               width: double.infinity,
@@ -439,6 +444,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
           ],
+          ),
         ),
       ),
     );

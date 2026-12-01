@@ -9,6 +9,7 @@ import '../../services/monthly_report_service.dart';
 import '../../utils/currency_formatter.dart';
 import '../../utils/date_utils.dart';
 import '../../widgets/custom_pie_chart.dart';
+import '../../widgets/horizontal_swipe_wrapper.dart';
 import '../../widgets/period_navigator.dart';
 import '../../widgets/period_picker_dialog.dart';
 import '../../widgets/slide_select.dart';
@@ -16,15 +17,29 @@ import '../transactions/per_category_screen.dart';
 
 class StatsScreen extends StatefulWidget {
   final bool isActive;
+  final VoidCallback? onSwipeToHistory;
+  final VoidCallback? onSwipeToAccounts;
 
-  const StatsScreen({super.key, this.isActive = true});
+  const StatsScreen({
+    super.key,
+    this.isActive = true,
+    this.onSwipeToHistory,
+    this.onSwipeToAccounts,
+  });
+
+  /// Updates the active statistics type (`income` or `expense`) from parent navigation.
+  static void selectType(String type) {
+    _StatsScreenState._activeState?._selectStatsType(type);
+  }
 
   @override
   State<StatsScreen> createState() => _StatsScreenState();
 }
 
 class _StatsScreenState extends State<StatsScreen> {
+  static _StatsScreenState? _activeState;
   String _selectedType = 'expense'; // 'expense' | 'income'
+  double _slideDirection = 1.0;
   ViewMode _viewMode = ViewMode.month;
   DateTime _selectedDate = DateTime.now();
 
@@ -39,6 +54,17 @@ class _StatsScreenState extends State<StatsScreen> {
   @override
   void initState() {
     super.initState();
+    _activeState = this;
+    _fetchStats();
+  }
+
+  void _selectStatsType(String type) {
+    if (!mounted || _selectedType == type) return;
+    setState(() {
+      _slideDirection = type == 'expense' ? 1.0 : -1.0;
+      _selectedType = type;
+      _selectedCategoryIndex = null;
+    });
     _fetchStats();
   }
 
@@ -65,6 +91,9 @@ class _StatsScreenState extends State<StatsScreen> {
 
   @override
   void dispose() {
+    if (identical(_activeState, this)) {
+      _activeState = null;
+    }
     _provider?.removeListener(_onProviderChanged);
     super.dispose();
   }
@@ -212,9 +241,24 @@ class _StatsScreenState extends State<StatsScreen> {
     return Scaffold(
       body: SafeArea(
         bottom: false,
-        child: RefreshIndicator(
-          onRefresh: _fetchStats,
-          child: SingleChildScrollView(
+        child: HorizontalSwipeWrapper(
+          onSwipeLeft: () {
+            if (_selectedType == 'expense') {
+              _selectStatsType('income');
+            } else {
+              widget.onSwipeToHistory?.call();
+            }
+          },
+          onSwipeRight: () {
+            if (_selectedType == 'income') {
+              _selectStatsType('expense');
+            } else {
+              widget.onSwipeToAccounts?.call();
+            }
+          },
+          child: RefreshIndicator(
+            onRefresh: _fetchStats,
+            child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.symmetric(horizontal: 16.0),
             child: Column(
@@ -229,13 +273,7 @@ class _StatsScreenState extends State<StatsScreen> {
                     // Left: SlideSelect (Expense / Income) with smooth animation
                     SlideSelect(
                       selectedType: _selectedType,
-                      onChanged: (val) {
-                        setState(() {
-                          _selectedType = val;
-                          _selectedCategoryIndex = null;
-                        });
-                        _fetchStats();
-                      },
+                      onChanged: _selectStatsType,
                     ),
 
                     // Middle: Statistics Title
@@ -338,194 +376,232 @@ class _StatsScreenState extends State<StatsScreen> {
                     padding: EdgeInsets.all(40.0),
                     child: Center(child: CircularProgressIndicator()),
                   )
-                else ...[
-                  // Solid Pie Chart with Outside Labels matching ss/Untitled.jpg
-                  CustomPieChart(
-                    stats: stats,
-                    selectedIndex: _selectedCategoryIndex,
-                    animationTrigger: _chartAnimationSeed,
-                    onSliceTap: (index) {
-                      setState(() {
-                        _selectedCategoryIndex = index;
-                      });
-                    },
-                  ),
-
-                  const SizedBox(height: 16),
-
-                  // Total Summary matching ss/Untitled.jpg
-                  Column(
-                    children: [
-                      Text(
-                        'Total',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w500,
-                          color: isDark
-                              ? Colors.grey.shade400
-                              : const Color(0xFF64748B),
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        CurrencyFormatter.format(totalAmount, currency),
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.bold,
-                          color: textColor,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _selectedType == 'expense'
-                            ? 'Pengeluaran'
-                            : 'Pemasukan',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: isDark
-                              ? Colors.grey.shade400
-                              : const Color(0xFF64748B),
-                        ),
-                      ),
-                    ],
-                  ),
-
-                  const SizedBox(height: 16),
-
-                  
-
-                  // Category Cards List matching ss/Untitled.jpg
-                  ListView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    itemCount: stats.length,
-                    padding: const EdgeInsets.only(bottom: 110),
-                    itemBuilder: (context, index) {
-                      final item = stats[index];
-                      final catColor = AppColors.parseHex(item.category.color);
-                      final isSelected = _selectedCategoryIndex == index;
-
-                      return Container(
-                        margin: const EdgeInsets.symmetric(vertical: 5),
-                        decoration: BoxDecoration(
-                          color: theme.cardColor,
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: isSelected
-                                ? AppColors.primary
-                                : (isDark
-                                      ? theme.dividerColor
-                                      : Colors.transparent),
-                            width: isSelected ? 1.5 : 1,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withOpacity(0.03),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2),
-                            ),
+                else
+                  ClipRect(
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 240),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      layoutBuilder: (currentChild, previousChildren) {
+                        return Stack(
+                          alignment: Alignment.topCenter,
+                          children: [
+                            ...previousChildren,
+                            ?currentChild,
                           ],
-                        ),
-                        child: Material(
-                          color: Colors.transparent,
-                          borderRadius: BorderRadius.circular(16),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(16),
-                            onTap: () {
+                        );
+                      },
+                      transitionBuilder: (child, animation) {
+                        final isIncoming =
+                            child.key == ValueKey<String>(_selectedType);
+                        final dx =
+                            isIncoming ? _slideDirection : -_slideDirection;
+                        return SlideTransition(
+                          position: Tween<Offset>(
+                            begin: Offset(dx, 0.0),
+                            end: Offset.zero,
+                          ).animate(animation),
+                          child: child,
+                        );
+                      },
+                      child: Column(
+                        key: ValueKey<String>(_selectedType),
+                        children: [
+                          // Solid Pie Chart with Outside Labels matching ss/Untitled.jpg
+                          CustomPieChart(
+                            stats: stats,
+                            selectedIndex: _selectedCategoryIndex,
+                            animationTrigger: _chartAnimationSeed,
+                            onSliceTap: (index) {
                               setState(() {
                                 _selectedCategoryIndex = index;
                               });
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => PerCategoryScreen(
-                                    category: item.category,
-                                    initialDate: _selectedDate,
-                                    initialViewMode: _viewMode,
-                                    startDate: AppDateUtils.getStartOfPeriod(
-                                      _selectedDate,
-                                      _viewMode,
-                                    ).millisecondsSinceEpoch,
-                                    endDate: AppDateUtils.getEndOfPeriod(
-                                      _selectedDate,
-                                      _viewMode,
-                                    ).millisecondsSinceEpoch,
+                            },
+                          ),
+
+                          const SizedBox(height: 16),
+
+                          // Total Summary matching ss/Untitled.jpg
+                          Column(
+                            children: [
+                              Text(
+                                'Total',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w500,
+                                  color: isDark
+                                      ? Colors.grey.shade400
+                                      : const Color(0xFF64748B),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                CurrencyFormatter.format(totalAmount, currency),
+                                style: TextStyle(
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.bold,
+                                  color: textColor,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                _selectedType == 'expense'
+                                    ? 'Pengeluaran'
+                                    : 'Pemasukan',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: isDark
+                                      ? Colors.grey.shade400
+                                      : const Color(0xFF64748B),
+                                ),
+                              ),
+                            ],
+                          ),
+
+                          const SizedBox(height: 16),
+
+                          // Category Cards List matching ss/Untitled.jpg
+                          ListView.builder(
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            itemCount: stats.length,
+                            padding: const EdgeInsets.only(bottom: 110),
+                            itemBuilder: (context, index) {
+                              final item = stats[index];
+                              final catColor = AppColors.parseHex(
+                                item.category.color,
+                              );
+                              final isSelected = _selectedCategoryIndex == index;
+
+                              return Container(
+                                margin: const EdgeInsets.symmetric(vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: theme.cardColor,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: isSelected
+                                        ? AppColors.primary
+                                        : (isDark
+                                              ? theme.dividerColor
+                                              : Colors.transparent),
+                                    width: isSelected ? 1.5 : 1,
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withOpacity(0.03),
+                                      blurRadius: 6,
+                                      offset: const Offset(0, 2),
+                                    ),
+                                  ],
+                                ),
+                                child: Material(
+                                  color: Colors.transparent,
+                                  borderRadius: BorderRadius.circular(16),
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(16),
+                                    onTap: () {
+                                      setState(() {
+                                        _selectedCategoryIndex = index;
+                                      });
+                                      Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (_) => PerCategoryScreen(
+                                            category: item.category,
+                                            initialDate: _selectedDate,
+                                            initialViewMode: _viewMode,
+                                            startDate:
+                                                AppDateUtils.getStartOfPeriod(
+                                              _selectedDate,
+                                              _viewMode,
+                                            ).millisecondsSinceEpoch,
+                                            endDate:
+                                                AppDateUtils.getEndOfPeriod(
+                                              _selectedDate,
+                                              _viewMode,
+                                            ).millisecondsSinceEpoch,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                        vertical: 14,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          SizedBox(
+                                            width: 36,
+                                            height: 36,
+                                            child: Center(
+                                              child: Icon(
+                                                AppIcons.getIcon(
+                                                  item.category.icon,
+                                                ),
+                                                color: catColor,
+                                                size: 26,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 14),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  item.categoryName,
+                                                  style: TextStyle(
+                                                    fontWeight: FontWeight.bold,
+                                                    fontSize: 15,
+                                                    color: textColor,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  CurrencyFormatter.format(
+                                                    item.amount,
+                                                    currency,
+                                                  ),
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    color:
+                                                        theme
+                                                            .textTheme
+                                                            .bodySmall
+                                                            ?.color ??
+                                                        Colors.grey,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          Text(
+                                            '${item.percent.toStringAsFixed(0)}%',
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 15,
+                                              color: textColor,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
                                   ),
                                 ),
                               );
                             },
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 14,
-                              ),
-                              child: Row(
-                                children: [
-                                  SizedBox(
-                                    width: 36,
-                                    height: 36,
-                                    child: Center(
-                                      child: Icon(
-                                        AppIcons.getIcon(item.category.icon),
-                                        color: catColor,
-                                        size: 26,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 14),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          item.categoryName,
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 15,
-                                            color: textColor,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          CurrencyFormatter.format(
-                                            item.amount,
-                                            currency,
-                                          ),
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color:
-                                                theme
-                                                    .textTheme
-                                                    .bodySmall
-                                                    ?.color ??
-                                                Colors.grey,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Text(
-                                    '${item.percent.toStringAsFixed(0)}%',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 15,
-                                      color: textColor,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
                           ),
-                        ),
-                      );
-                    },
+                        ],
+                      ),
+                    ),
                   ),
-                ],
               ],
             ),
           ),
         ),
+      ),
       ),
     );
   }

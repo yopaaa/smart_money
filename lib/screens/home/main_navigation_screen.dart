@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ionicons/ionicons.dart';
 import '../../constants/app_colors.dart';
+import '../../widgets/slide_indexed_stack.dart';
 import '../accounts/accounts_screen.dart';
 import '../settings/settings_screen.dart';
 import '../statistics/stats_screen.dart';
@@ -131,6 +132,26 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     }
   }
 
+  void _navigateToTab(int index) {
+    if (!mounted || _currentIndex == index) return;
+    setState(() => _currentIndex = index);
+  }
+
+  void _navigateFromHistoryToStats() {
+    StatsScreen.selectType('income');
+    _navigateToTab(1);
+  }
+
+  void _navigateFromStatsToHistory() {
+    HistoryScreen.navigateToGalleryTab();
+    _navigateToTab(0);
+  }
+
+  void _navigateFromAccountsToStats() {
+    StatsScreen.selectType('expense');
+    _navigateToTab(1);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -140,13 +161,20 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
     return Scaffold(
       extendBody: true,
-      body: IndexedStack(
+      body: SlideIndexedStack(
         index: _currentIndex,
         children: [
-          const HistoryScreen(),
-          StatsScreen(isActive: _currentIndex == 1),
-          const AccountsScreen(),
-          const SettingsScreen(),
+          HistoryScreen(onSwipePastEnd: _navigateFromHistoryToStats),
+          StatsScreen(
+            isActive: _currentIndex == 1,
+            onSwipeToHistory: _navigateFromStatsToHistory,
+            onSwipeToAccounts: () => _navigateToTab(2),
+          ),
+          AccountsScreen(
+            onSwipeToStats: _navigateFromAccountsToStats,
+            onSwipeToSettings: () => _navigateToTab(3),
+          ),
+          SettingsScreen(onSwipeToAccounts: () => _navigateToTab(2)),
         ],
       ),
 

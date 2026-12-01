@@ -34,11 +34,18 @@ class _HistorySpacerEntry extends _HistoryEntry {
 }
 
 class HistoryScreen extends StatefulWidget {
-  const HistoryScreen({super.key});
+  final VoidCallback? onSwipePastEnd;
+
+  const HistoryScreen({super.key, this.onSwipePastEnd});
 
   /// Switches to the main Transactions list tab (index 0) and refreshes data.
   static void navigateToTransactionsTab() {
-    _HistoryScreenState._activeState?._showTransactionsTab();
+    _HistoryScreenState._activeState?._showTab(0, refresh: true);
+  }
+
+  /// Switches to the Gallery tab (index 1) when returning from Statistics.
+  static void navigateToGalleryTab() {
+    _HistoryScreenState._activeState?._showTab(1, refresh: false);
   }
 
   @override
@@ -62,6 +69,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
   bool _isLoading = false;
   int _fetchRequestId = 0;
   TransactionProvider? _provider;
+  int _dragStartPage = 0;
+  double _overscrollAccum = 0.0;
+  bool _didTriggerBoundarySwipe = false;
 
   @override
   void initState() {
@@ -73,15 +83,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
     _fetchTransactions();
   }
 
-  void _showTransactionsTab() {
+  void _showTab(int index, {required bool refresh}) {
     if (!mounted) return;
-    if (_tabNotifier.value != 0) {
-      _tabNotifier.value = 0;
+    if (_tabNotifier.value != index) {
+      _tabNotifier.value = index;
       if (_pageController.hasClients) {
-        _pageController.jumpToPage(0);
+        _pageController.jumpToPage(index);
       }
     }
-    _fetchTransactions(showLoading: false);
+    if (refresh) {
+      _fetchTransactions(showLoading: false);
+    }
   }
 
   @override
@@ -260,39 +272,70 @@ class _HistoryScreenState extends State<HistoryScreen> {
               ),
             ),
             Expanded(
-              child: PageView(
-                controller: _pageController,
-                onPageChanged: (index) {
-                  _tabNotifier.value = index;
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (notification) {
+                  if (notification.depth != 0 ||
+                      notification.metrics.axis != Axis.horizontal) {
+                    return false;
+                  }
+                  if (notification is ScrollStartNotification) {
+                    _dragStartPage = _tabNotifier.value;
+                    _overscrollAccum = 0.0;
+                    _didTriggerBoundarySwipe = false;
+                  } else if (notification is OverscrollNotification &&
+                      _dragStartPage == 1 &&
+                      notification.overscroll > 0 &&
+                      !_didTriggerBoundarySwipe) {
+                    _overscrollAccum += notification.overscroll;
+                    if (_overscrollAccum >= 24.0 ||
+                        notification.velocity > 200.0) {
+                      _didTriggerBoundarySwipe = true;
+                      widget.onSwipePastEnd?.call();
+                    }
+                  } else if (notification is ScrollUpdateNotification &&
+                      _dragStartPage == 1 &&
+                      !_didTriggerBoundarySwipe &&
+                      notification.metrics.pixels >
+                          notification.metrics.maxScrollExtent + 32.0) {
+                    _didTriggerBoundarySwipe = true;
+                    widget.onSwipePastEnd?.call();
+                  }
+                  return false;
                 },
-                children: [
-                  _HistoryListTab(
-                    isLoading: _isLoading,
-                    entries: _entries,
-                    totalIncome: _totalIncome,
-                    totalExpense: _totalExpense,
-                    netTotal: _netTotal,
-                    currency: currency,
-                    provider: provider,
-                    onRefresh: () async {
-                      await provider.loadData();
-                      await _fetchTransactions(showLoading: false);
-                    },
-                    onTransactionTap: (tx) {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) =>
-                              TransactionDetailScreen(transactionId: tx.id),
-                        ),
-                      ).then((_) => _fetchTransactions(showLoading: false));
-                    },
-                  ),
-                  GalleryScreen(
-                    startDate: _periodStartMs,
-                    endDate: _periodEndMs,
-                  ),
-                ],
+                child: PageView(
+                  controller: _pageController,
+                  onPageChanged: (index) {
+                    _tabNotifier.value = index;
+                  },
+                  children: [
+                    _HistoryListTab(
+                      isLoading: _isLoading,
+                      entries: _entries,
+                      totalIncome: _totalIncome,
+                      totalExpense: _totalExpense,
+                      netTotal: _netTotal,
+                      currency: currency,
+                      provider: provider,
+                      onRefresh: () async {
+                        await provider.loadData();
+                        await _fetchTransactions(showLoading: false);
+                      },
+                      onTransactionTap: (tx) {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                TransactionDetailScreen(transactionId: tx.id),
+                          ),
+                        ).then((_) => _fetchTransactions(showLoading: false));
+                      },
+                    ),
+                    GalleryScreen(
+                      startDate: _periodStartMs,
+                      endDate: _periodEndMs,
+                    ),
+                  ],
+                ),
               ),
             ),
           ],

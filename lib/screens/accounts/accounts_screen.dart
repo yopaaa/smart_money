@@ -4,13 +4,21 @@ import '../../constants/app_colors.dart';
 import '../../constants/app_icons.dart';
 import '../../providers/transaction_provider.dart';
 import '../../utils/currency_formatter.dart';
+import '../../widgets/horizontal_swipe_wrapper.dart';
 import '../transactions/per_account_screen.dart';
 import 'create_account_screen.dart';
 import 'modify_account_order_screen.dart';
 import 'show_and_hide_account_screen.dart';
 
 class AccountsScreen extends StatefulWidget {
-  const AccountsScreen({super.key});
+  final VoidCallback? onSwipeToStats;
+  final VoidCallback? onSwipeToSettings;
+
+  const AccountsScreen({
+    super.key,
+    this.onSwipeToStats,
+    this.onSwipeToSettings,
+  });
 
   @override
   State<AccountsScreen> createState() => _AccountsScreenState();
@@ -117,9 +125,12 @@ class _AccountsScreenState extends State<AccountsScreen> {
           const SizedBox(width: 8),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: () => provider.loadData(),
-        child: SingleChildScrollView(
+      body: HorizontalSwipeWrapper(
+        onSwipeLeft: widget.onSwipeToStats,
+        onSwipeRight: widget.onSwipeToSettings,
+        child: RefreshIndicator(
+          onRefresh: () => provider.loadData(),
+          child: SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
           child: Column(
@@ -292,6 +303,7 @@ class _AccountsScreenState extends State<AccountsScreen> {
                   },
                 ),
             ],
+            ),
           ),
         ),
       ),
